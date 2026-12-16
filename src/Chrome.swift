@@ -284,13 +284,11 @@ final class Chrome {
           .box{position:fixed;width:300px;box-sizing:border-box;background:#1c1c1e;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
           textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:54px;font-size:13px;line-height:1.4;color:#fff;white-space:pre-wrap}
           textarea::placeholder{color:#8e8e93}
-          .hint{font-size:11px;color:#8e8e93;margin-top:6px}
           .ring{position:fixed;pointer-events:none;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.08);display:none}
           .tag{position:absolute;left:-2px;bottom:100%;margin-bottom:4px;white-space:nowrap;font-size:11px;font-weight:500;color:#fff;background:#0a84ff;border-radius:4px;padding:2px 6px}
           .ring.low .tag{bottom:auto;top:100%;margin:4px 0 0}
-        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea><div class=hint></div></div><button>Comment</button>`;
-        const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'),
-              hint = root.querySelector('.hint'), button = root.querySelector('button');
+        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea></div><button>Comment</button>`;
+        const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button');
         let picking = false, el = null, hover = null, up = 0;
         // ↑ and ↓ (⌥↑ and ⌥↓ while typing) grow the pick to the containing element and back.
         const lift = (e, n) => { for (let i = 0; i < n && e.parentElement && e.parentElement !== document.documentElement; i++) e = e.parentElement; return e; };
@@ -344,7 +342,6 @@ final class Chrome {
           const r = el.getBoundingClientRect();
           const top = r.bottom + 8 + 110 < innerHeight ? r.bottom + 8 : Math.max(8, r.top - 118);
           Object.assign(box.style, { display: 'block', left: Math.min(Math.max(8, r.left), innerWidth - 308) + 'px', top: top + 'px' });
-          hint.textContent = 'Enter sends to ' + (b.label || 'the agent') + ' · ⌥↑ bigger · Esc cancels';
           area.focus();
         }, true);
         addEventListener('scroll', () => { if (el) place(el); }, true);
