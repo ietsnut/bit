@@ -34,7 +34,7 @@ struct Root: View {
                     .safeAreaBar(edge: .bottom) { bar }
             }
             .tint(Color.ink)
-            .onChange(of: store.target) { if let t = store.target { path = [t]; store.target = nil } }
+            .onChange(of: store.target, initial: true) { if let t = store.target { path = [t]; store.target = nil } }
             .sheet(isPresented: $usage) { UsageSheet() }
             .sheet(isPresented: $creating) { NewSheet { path = [$0] } }
             .sheet(isPresented: $scanning) {
@@ -67,6 +67,7 @@ struct Root: View {
         }
         .ignoresSafeArea(edges: .top)
         .onDeleteCommand { if let pick, !pick.hasPrefix("new") { delete(pick) } }
+        .onChange(of: store.target, initial: true) { if let t = store.target { pick = t; store.target = nil } }
         .sheet(isPresented: $usage) { UsageSheet() }
         .sheet(isPresented: $code) { Code { code = false } }
         .sheet(isPresented: $creating) { NewSheet { pick = $0 } }

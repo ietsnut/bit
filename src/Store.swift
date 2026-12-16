@@ -67,7 +67,7 @@ final class Store {
     private var saving = false
 
     private func save() {
-        guard !saving else { return }
+        guard !saving, !Store.demo else { return }
         saving = true
         Task {
             try? await Task.sleep(for: .seconds(1))
@@ -76,7 +76,11 @@ final class Store {
         }
     }
 
+    /// `-demo`: made-up sessions for screenshots, no connection, nothing saved.
+    static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+
     init() {
+        if Store.demo { fill(); return }
         if let data = try? Data(contentsOf: Store.cache), let s = try? JSONDecoder().decode(Snapshot.self, from: data) {
             // Whatever was working then may be done now; the Mac says so once it answers.
             metas = s.metas.map { var m = $0; m.running = false; m.ask = nil; return m }
@@ -192,6 +196,7 @@ final class Store {
     }
 
     private func keep(_ id: String) {
+        guard !Store.demo else { return }
         unsaved.insert(id)
         guard unsaved.count == 1 else { return }
         Task {
@@ -319,5 +324,63 @@ final class Pictures {
         Blobs.save(data, ref)
         asked.remove(ref)
         arrivals += 1
+    }
+}
+
+extension Store {
+    /// The demo: a few projects with sessions in every state, and one rich chat open.
+    fileprivate func fill() {
+        online = true
+        paired = true
+        let home = "/Users/you/Code/"
+        dirs = ["atlas", "pulse", "ledger"].map { home + $0 }
+        let ago = { (m: Double) in Date().addingTimeInterval(-m * 60) }
+        let model = Setting(id: "model", name: "Model", kind: "model", value: "opus", choices: [.init(value: "opus", name: "Opus 5.5")])
+        let effort = Setting(id: "effort", name: "Effort", kind: "thought_level", value: "high", choices: [.init(value: "high", name: "High")])
+        var main = Meta(id: "demo:sync", title: "Offline sync for the editor", agent: .claude, dir: home + "atlas", updated: ago(0), running: true)
+        main.started = ago(3)
+        main.activity = "Running the sync tests"
+        main.context = 34
+        main.settings = [model, effort]
+        main.subagents = [Sub(id: "s1", name: "Explore", about: "Find every place that writes to the document store", activity: "Reading Store/Document.swift")]
+        var tests = Meta(id: "demo:tests", title: "Fix the flaky checkout test", agent: .codex, dir: home + "atlas", updated: ago(12))
+        tests.read = ago(30)
+        var ask = Meta(id: "demo:charts", title: "Move the charts to Swift Charts", agent: .claude, dir: home + "pulse", updated: ago(5))
+        ask.ask = Ask(id: "a", message: "Keep the old charts behind a flag?", fields: [])
+        let dark = Meta(id: "demo:dark", title: "Dark mode for the dashboard", agent: .antigravity, dir: home + "pulse", updated: ago(48), read: ago(1))
+        var rate = Meta(id: "demo:rate", title: "Rate limits for the public API", agent: .codex, dir: home + "ledger", updated: ago(1), running: true)
+        rate.started = ago(9)
+        let invoices = Meta(id: "demo:pdf", title: "Invoice PDFs with the new layout", agent: .claude, dir: home + "ledger", updated: ago(180), read: ago(60))
+        metas = [main, tests, ask, dark, rate, invoices]
+        items["demo:sync"] = [
+            Item(kind: .user, text: "Edits made offline get lost when two devices sync. Make the editor work offline and merge cleanly when it's back."),
+            Item(kind: .text, text: """
+            Found it: `Document.save()` overwrites the server copy, so the last device to come online wins. I've switched the store to per-field changes that merge.
+
+            ## What changed
+
+            1. **Local queue**: every edit is written to `PendingChanges` first, so nothing is lost without a connection.
+            2. **Merge on reconnect**: changes replay in order; two edits to the same field keep the newest and log the other.
+            3. **Conflict banner**: when an edit was overridden, the editor says so and offers to restore it.
+
+            | Case | Before | Now |
+            |---|---|---|
+            | Edit offline, then sync | Lost on the other device | Merged |
+            | Same field on two devices | Last device wins | Newest edit wins, other kept |
+            | App closed while offline | Lost | Saved and sent on launch |
+
+            ```swift
+            func reconnect() async throws {
+                for change in try queue.pending() {
+                    try await server.apply(change)
+                    try queue.remove(change)
+                }
+            }
+            ```
+
+            Running the sync tests now.
+            """),
+        ]
+        if !ProcessInfo.processInfo.arguments.contains("-list") { target = main.id }
     }
 }

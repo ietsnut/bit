@@ -1,4 +1,4 @@
-<img src="src/Assets.xcassets/AppIcon.appiconset/mac256.png" width="80" alt="Bit">
+![Bit on Mac and iPhone](banner.png)
 
 # Bit
 

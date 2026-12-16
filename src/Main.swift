@@ -103,9 +103,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
-        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-        if !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
+        if !Store.demo {
+            if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
+            if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+            if !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
+        }
         for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
                      NSWindow.didExitFullScreenNotification, NSWindow.didEndLiveResizeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { n in
