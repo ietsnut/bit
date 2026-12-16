@@ -1,4 +1,4 @@
-![Bit on Mac and iPhone](banner.png)
+![Bit on Mac and iPhone](hero.png)
 
 # Bit
 
