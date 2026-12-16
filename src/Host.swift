@@ -109,7 +109,7 @@ final class Host {
                 emit(.usage(meters: usage))
             }
             for (a, d) in defaults { emit(.defaults(agent: a, settings: d)) }
-            for (a, c) in commands { emit(.commands(agent: a, list: c)) }
+            for a in Agent.allCases { emit(.commands(agent: a, list: Host.with(commands[a] ?? []))) }
             emit(.calling(state: call.state))
         case .open(let id, let epoch, let rev):
             mark(id)
@@ -149,6 +149,10 @@ final class Host {
                 }
             }
         case .send(let id, let text, let files):
+            if files.isEmpty, text.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear" {
+                Task { await clear(id) }
+                return
+            }
             Task {
                 if sessions[id]?.loaded == false { await open(id) }
                 await prompt(id, text, files)
@@ -324,6 +328,45 @@ final class Host {
             emit(.patch(id: id, items: s.items.filter { ($0.rev ?? 0) > rev }, epoch: s.epoch, rev: s.rev))
         } else {
             emit(.session(id: id, items: s.items, epoch: s.epoch, rev: s.rev))
+        }
+    }
+
+    /// Bit's own commands, offered for every agent next to the agent's.
+    private static func with(_ list: [Command]) -> [Command] {
+        [Command(name: "clear", about: "Start over in this session: same folder, agent and settings, empty context")] + list.filter { $0.name != "clear" }
+    }
+
+    /// `/clear`, the same for every agent: a fresh ACP session in the same folder takes this one's place in Bit,
+    /// keeping its title and settings. The old conversation stays in the agent's own history.
+    private func clear(_ id: String) async {
+        guard let s = sessions[id], !s.meta.running, !s.native.isEmpty else { return }
+        let agent = s.meta.agent
+        do {
+            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp])
+            guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
+            let old = "\(agent.rawValue):\(s.native)", new = "\(agent.rawValue):\(sid)"
+            index[old] = nil
+            mine.remove(old)
+            index[new] = id
+            mine.insert(new)
+            // After a host restart the session is listed under its new id; the title comes along.
+            titles[new] = s.meta.title
+            sessions[id]!.native = sid
+            sessions[id]!.items = []
+            sessions[id]!.loaded = true
+            sessions[id]!.rev = 0
+            sessions[id]!.epoch = UUID().uuidString
+            sessions[id]!.meta.context = nil
+            sessions[id]!.meta.subagents = []
+            sessions[id]!.meta.suggestion = nil
+            sessions[id]!.meta.settings = Host.settings(r)
+            await free(agent, sid, r)
+            await apply(id)
+            emit(.session(id: id, items: [], epoch: sessions[id]!.epoch, rev: 0))
+            list()
+        } catch {
+            add(id, Item(kind: .error, text: "Couldn't clear: \(error.localizedDescription)"))
+            list()
         }
     }
 
@@ -902,7 +945,7 @@ final class Host {
             guard !list.isEmpty, commands[agent] != list else { return }
             commands[agent] = list
             UserDefaults.standard.set(try? JSONEncoder().encode(commands), forKey: "commands")
-            emit(.commands(agent: agent, list: list))
+            emit(.commands(agent: agent, list: Host.with(list)))
         case "subagent_update":
             guard let child = u["sessionId"] as? String else { return }
             children["\(agent.rawValue):\(child)"] = id
