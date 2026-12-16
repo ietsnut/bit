@@ -292,7 +292,7 @@ final class Chrome {
         </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea></div><button><svg viewBox="0 0 106.96 108.89"><path fill="currentColor" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg><span>Comment</span></button>`;
         const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button'), label = button.querySelector('span');
         let picking = false, el = null, hover = null, up = 0;
-        // ↑ and ↓ (⌥↑ and ⌥↓ once you've typed something) grow the pick to the containing element and back.
+        // ↑ and ↓, while picking and while typing, grow the pick to the containing element and back.
         const lift = (e, n) => { for (let i = 0; i < n && e.parentElement && e.parentElement !== document.documentElement; i++) e = e.parentElement; return e; };
         const target = () => hover && lift(hover, up);
         const tag = root.querySelector('.tag');
@@ -350,7 +350,7 @@ final class Chrome {
         area.addEventListener('keydown', (e) => {
           e.stopPropagation();
           if (e.key === 'Escape') return reset();
-          if ((e.altKey || !area.value) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
             if (e.key === 'ArrowUp' && lift(el, 1) !== el) { (b.kids ||= []).push(el); el = lift(el, 1); }
             else if (e.key === 'ArrowDown' && b.kids?.length) el = b.kids.pop();
