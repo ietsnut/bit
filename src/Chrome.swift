@@ -295,7 +295,7 @@ final class Chrome {
           .box{position:fixed;width:300px;box-sizing:border-box;background:#3a3a3c;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
           textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:54px;font-size:13px;line-height:1.4;color:#fff;white-space:pre-wrap}
           textarea::placeholder{color:#8e8e93}
-          .ring{position:fixed;pointer-events:none;box-sizing:border-box;border:1.5px solid #ff6333;border-radius:6px;background:rgba(255,99,51,.05);box-shadow:0 0 0 4px rgba(255,99,51,.14);display:none;transition:left .08s,top .08s,width .08s,height .08s}
+          .ring{position:fixed;pointer-events:none;box-sizing:border-box;border:2px solid #3a3a3c;border-radius:8px;display:none;transition:left .08s,top .08s,width .08s,height .08s}
         </style><div class=ring></div><div class=box><textarea placeholder="What should change?"></textarea></div><button><svg viewBox="0 0 106.96 108.89"><path fill="currentColor" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg><span>Comment</span></button>`;
         const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button'), label = button.querySelector('span');
         let picking = false, el = null, hover = null, up = 0;
