@@ -10,6 +10,10 @@ final class Chrome {
     static let shared = Chrome()
     static let port: UInt16 = 47824
     static let url = "http://127.0.0.1:\(port)/mcp"
+    /// The address one session uses, so the host knows which session opened which tab.
+    static func url(_ session: String) -> String {
+        url + "/" + (session.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+    }
 
     private var listener: NWListener?
     private var input: FileHandle?
@@ -18,6 +22,10 @@ final class Chrome {
     private var waiting: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     /// The server's answer to `initialize`, given to every session that connects.
     private var hello: [String: Any] = [:]
+    /// Tabs linked to the session that opened or used them, by Chrome's page id. Each gets a Comment button,
+    /// and what you write there goes to that session.
+    private var links: [Int: String] = [:]
+    private var polling: Task<Void, Never>?
 
     func start() {
         guard listener == nil else { return }
@@ -52,14 +60,18 @@ final class Chrome {
                 if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
                     let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self)
                     let lines = head.components(separatedBy: "\r\n")
-                    let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
+                    let first = lines.first?.split(separator: " ") ?? []
+                    let method = first.first.map(String.init) ?? ""
+                    // `/mcp/<session>`: which session is asking.
+                    let path = first.count > 1 ? String(first[1]) : ""
+                    let session = path.hasPrefix("/mcp/") ? String(path.dropFirst(5)).removingPercentEncoding : nil
                     let length = lines.dropFirst().compactMap { l -> Int? in
                         let p = l.split(separator: ":", maxSplits: 1)
                         return p.count == 2 && p[0].lowercased() == "content-length" ? Int(p[1].trimmingCharacters(in: .whitespaces)) : nil
                     }.first ?? 0
                     let body = buf[end.upperBound...]
                     if body.count >= length {
-                        await self.answer(c, method, Data(body.prefix(length)))
+                        await self.answer(c, method, session, Data(body.prefix(length)))
                         return
                     }
                 }
@@ -69,7 +81,7 @@ final class Chrome {
         }
     }
 
-    private func answer(_ c: NWConnection, _ method: String, _ body: Data) async {
+    private func answer(_ c: NWConnection, _ method: String, _ session: String?, _ body: Data) async {
         guard method == "POST" else {
             return reply(c, method == "DELETE" ? 200 : 405, nil)
         }
@@ -86,6 +98,9 @@ final class Chrome {
             } else {
                 let r = try await call(name, m["params"] as? [String: Any] ?? [:])
                 if let e = r["error"] { out["error"] = e } else { out["result"] = r["result"] ?? [String: Any]() }
+                if let session, !session.isEmpty, name == "tools/call", r["error"] == nil, let p = m["params"] as? [String: Any] {
+                    await link(session, p["name"] as? String ?? "", p["arguments"] as? [String: Any] ?? [:], r)
+                }
                 // Showing you a tab: Chrome brings the tab forward, and Chrome itself comes in front of other apps.
                 if let p = m["params"] as? [String: Any], p["name"] as? String == "select_page",
                    (p["arguments"] as? [String: Any])?["bringToFront"] as? Bool == true, r["error"] == nil {
@@ -148,7 +163,7 @@ final class Chrome {
         input = stdin.fileHandleForWriting
         let r = try await call("initialize", ["protocolVersion": "2025-06-18", "capabilities": [String: Any](), "clientInfo": ["name": "bit", "version": "1"]])
         hello = r["result"] as? [String: Any] ?? [:]
-        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab."
+        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab. Pages you open get a Comment button: the user can pick an element and write feedback, which reaches you as a message with the element and a screenshot."
         hello["instructions"] = [hello["instructions"] as? String, show].compactMap { $0 }.joined(separator: "\n\n")
         write(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
@@ -177,5 +192,161 @@ final class Chrome {
             write(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Not supported"]])
         }
     }
+
+    // MARK: Comments from your tabs
+
+    /// After a session opens, navigates or picks a tab (or names one), that tab is the session's.
+    private func link(_ session: String, _ tool: String, _ args: [String: Any], _ r: [String: Any]) async {
+        var page = args["pageId"] as? Int
+        if page == nil, ["new_page", "navigate_page", "select_page"].contains(tool) {
+            page = Chrome.selected(r)
+            if page == nil, let l = try? await call("tools/call", ["name": "list_pages", "arguments": [String: Any]()]) {
+                page = Chrome.selected(l)
+            }
+        }
+        guard let page, links[page] != session else { return }
+        links[page] = session
+        poll()
+    }
+
+    private static func text(_ r: [String: Any]) -> String {
+        ((r["result"] as? [String: Any])?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+    }
+
+    /// The page marked `[selected]` in a page list.
+    private static func selected(_ r: [String: Any]) -> Int? {
+        text(r).split(separator: "\n").first { $0.hasSuffix("[selected]") }.flatMap { l in Int(l.prefix { $0.isNumber }) }
+    }
+
+    /// Every 2 seconds, each linked tab: make sure the button is there (a reload removes it) and collect comments.
+    private func poll() {
+        guard polling == nil else { return }
+        polling = Task {
+            while !links.isEmpty {
+                for (page, session) in links { await check(page, session) }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            polling = nil
+        }
+    }
+
+    private func check(_ page: Int, _ session: String) async {
+        guard let title = Host.shared?.title(session) else { links[page] = nil; return }
+        let label = (try? JSONSerialization.data(withJSONObject: [title], options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
+        let js = Chrome.script.replacingOccurrences(of: "LABEL", with: "\(label)[0]")
+        guard let r = try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "function": js]]) else { return }
+        let text = Chrome.text(r)
+        if (r["result"] as? [String: Any])?["isError"] as? Bool == true {
+            if text.contains("No page") { links[page] = nil }
+            return
+        }
+        guard let a = text.range(of: "```json\n"), let b = text.range(of: "\n```", range: a.upperBound..<text.endIndex),
+              let list = try? JSONSerialization.jsonObject(with: Data(text[a.upperBound..<b.lowerBound].utf8)) as? [[String: Any]] else { return }
+        for c in list { await deliver(page, session, c) }
+    }
+
+    /// A comment goes to the session as a message: your words, the element, and a screenshot with it outlined.
+    private func deliver(_ page: Int, _ session: String, _ c: [String: Any]) async {
+        let shot = try? await call("tools/call", ["name": "take_screenshot", "arguments": ["pageId": page, "format": "jpeg", "quality": 80]])
+        _ = try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "function": "() => { window.__bit?.done?.(); return true }"]])
+        var files: [File] = []
+        if let content = (shot?["result"] as? [String: Any])?["content"] as? [[String: Any]],
+           let b64 = content.first(where: { $0["type"] as? String == "image" })?["data"] as? String, let data = Data(base64Encoded: b64) {
+            files.append(File(name: "page.jpg", mime: "image/jpeg", data: data))
+        }
+        let s = { (k: String) in c[k] as? String ?? "" }
+        let text = """
+        \(s("text"))
+
+        On \(s("title")) (\(s("url"))), Chrome page \(page); the element I picked is outlined in the screenshot:
+        `\(s("selector"))`
+        ```html
+        \(s("html"))
+        ```
+        """
+        Host.shared?.handle(.send(id: session, text: text, files: files))
+    }
+
+    /// Runs in the tab: a Comment button (in its own shadow DOM, so the page's styles don't reach it), an element
+    /// picker and a text box. Sent comments wait in `window.__bit.out` until the host collects them.
+    private static let script = #"""
+    () => {
+      let b = window.__bit;
+      if (!b || !b.host.isConnected) {
+        b = window.__bit = { out: [], label: '' };
+        const host = b.host = document.createElement('div');
+        host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:16px;bottom:16px';
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = `<style>
+          *{font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+          button{font-size:13px;font-weight:500;color:#fff;background:#1c1c1e;border:0;border-radius:18px;height:36px;padding:0 16px;box-shadow:0 2px 12px rgba(0,0,0,.25);cursor:pointer}
+          button.on{background:#0a84ff}
+          .box{position:fixed;width:300px;box-sizing:border-box;background:#1c1c1e;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
+          textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:54px;font-size:13px;line-height:1.4;color:#fff;white-space:pre-wrap}
+          textarea::placeholder{color:#8e8e93}
+          .hint{font-size:11px;color:#8e8e93;margin-top:6px}
+          .ring{position:fixed;pointer-events:none;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.08);display:none}
+        </style><div class=ring></div><div class=box><textarea placeholder="What should change?"></textarea><div class=hint></div></div><button>Comment</button>`;
+        const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'),
+              hint = root.querySelector('.hint'), button = root.querySelector('button');
+        let picking = false, el = null;
+        const place = (e) => {
+          if (!e) { ring.style.display = 'none'; return; }
+          const r = e.getBoundingClientRect();
+          Object.assign(ring.style, { display: 'block', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 'px', height: r.height + 'px' });
+        };
+        const ours = (e) => e.composedPath().includes(host);
+        const stop = () => { picking = false; button.classList.remove('on'); button.textContent = 'Comment'; };
+        const reset = () => { stop(); el = null; box.style.display = 'none'; area.value = ''; place(null); };
+        b.done = () => { if (!el && box.style.display === 'none') place(null); };
+        const selector = (e) => {
+          const parts = [];
+          for (; e && e.nodeType === 1 && parts.length < 5; e = e.parentElement) {
+            if (e.id) { parts.unshift('#' + CSS.escape(e.id)); break; }
+            let s = e.localName, i = 1;
+            for (let p = e.previousElementSibling; p; p = p.previousElementSibling) if (p.localName === e.localName) i++;
+            if (i > 1 || (e.nextElementSibling && [...e.parentElement.children].some(c => c !== e && c.localName === e.localName))) s += ':nth-of-type(' + i + ')';
+            parts.unshift(s);
+          }
+          return parts.join(' > ');
+        };
+        button.addEventListener('click', () => {
+          if (picking || el) return reset();
+          picking = true; button.classList.add('on'); button.textContent = 'Pick an element';
+        });
+        document.addEventListener('mousemove', (e) => { if (picking && !ours(e)) place(e.target); }, true);
+        document.addEventListener('click', (e) => {
+          if (!picking || ours(e)) return;
+          e.preventDefault(); e.stopPropagation();
+          el = e.target; stop(); place(el);
+          const r = el.getBoundingClientRect();
+          const top = r.bottom + 8 + 110 < innerHeight ? r.bottom + 8 : Math.max(8, r.top - 118);
+          Object.assign(box.style, { display: 'block', left: Math.min(Math.max(8, r.left), innerWidth - 308) + 'px', top: top + 'px' });
+          hint.textContent = 'Enter sends to ' + (b.label || 'the agent') + ' · Esc cancels';
+          area.focus();
+        }, true);
+        addEventListener('scroll', () => { if (el) place(el); }, true);
+        area.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape') return reset();
+          if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+          e.preventDefault();
+          const text = area.value.trim();
+          if (!text || !el) return;
+          b.out.push({ text, selector: selector(el), html: el.outerHTML.slice(0, 1500), url: location.href, title: document.title });
+          const sent = el;
+          box.style.display = 'none'; area.value = ''; el = null;
+          place(sent);
+          button.textContent = 'Sent';
+          setTimeout(() => { if (button.textContent === 'Sent') button.textContent = 'Comment'; b.done(); }, 6000);
+        });
+        for (const t of ['keyup', 'keypress']) area.addEventListener(t, (e) => e.stopPropagation());
+        document.documentElement.appendChild(host);
+      }
+      b.label = LABEL;
+      const out = b.out; b.out = [];
+      return out;
+    }
+    """#
 }
 #endif

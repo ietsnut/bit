@@ -133,7 +133,7 @@ final class Host {
             list()
             Task {
                 do {
-                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp])
+                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp(id)])
                     guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
                     sessions[id]?.native = sid
                     index["\(agent.rawValue):\(sid)"] = id
@@ -220,11 +220,15 @@ final class Host {
 
     /// MCP servers every session gets, whichever agent: Bit's desktop (screenshots, clicks, typing) and your own Chrome,
     /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README).
-    static let mcp: [[String: Any]] = [
+    static func mcp(_ id: String) -> [[String: Any]] { [
         ["name": "desktop", "command": Bundle.main.bundleURL.appending(path: "Contents/Helpers/bit-desktop").path, "args": [Any](), "env": [Any]()],
         // One shared Chrome connection for every session (see Chrome.swift), so Chrome asks to allow it only once.
-        ["type": "http", "name": "chrome", "url": Chrome.url, "headers": [Any]()],
-    ]
+        // The session's id in the path lets the tabs it opens send your comments back to it.
+        ["type": "http", "name": "chrome", "url": Chrome.url(id), "headers": [Any]()],
+    ] }
+
+    /// A session's title, for the comment button on its Chrome tabs.
+    func title(_ id: String) -> String? { sessions[id]?.meta.title }
 
     private var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
 
@@ -342,7 +346,7 @@ final class Host {
         guard let s = sessions[id], !s.meta.running, !s.native.isEmpty else { return }
         let agent = s.meta.agent
         do {
-            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp])
+            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp(id)])
             guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
             let old = "\(agent.rawValue):\(s.native)", new = "\(agent.rawValue):\(sid)"
             index[old] = nil
@@ -377,7 +381,7 @@ final class Host {
             sessions[id]!.items = []
             loading.insert(id)
             do {
-                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp])
+                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id)])
                 sessions[id]?.meta.settings = Host.settings(r)
                 remember(s.meta.agent, Host.settings(r))
                 await free(s.meta.agent, s.native, r)
