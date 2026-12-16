@@ -1,0 +1,18 @@
+<img src="src/Assets.xcassets/AppIcon.appiconset/mac256.png" width="80" alt="Bit">
+
+# Bit
+
+Claude Code, Codex and Antigravity in one app, on your Mac and iPhone.
+
+A background host on your Mac runs the agents over [ACP](https://agentclientprotocol.com); the Mac and iPhone apps are views of it. Agents can use your screen and your signed-in Chrome.
+
+## Build
+
+```sh
+brew install xcodegen node
+cd src && xcodegen generate
+xcodebuild -project Bit.xcodeproj -scheme BitMac -configuration Release -derivedDataPath build build
+cp -R build/Build/Products/Release/Bit.app /Applications/
+```
+
+Set your own team and bundle IDs in `src/project.yml`, deploy `relay/` with `npx wrangler deploy` and point `Relay.host` in `src/Model.swift` at it. Then run the `Bit` scheme on your iPhone and scan the code on your Mac.

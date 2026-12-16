@@ -1,0 +1,1293 @@
+#if os(macOS)
+import CryptoKit
+import Foundation
+import SystemConfiguration
+
+/// Drives Claude Code and Codex over ACP on this Mac and serves phones through the relay.
+/// Sessions live in the agents' own stores, so they're the same ones the CLIs and apps see.
+@MainActor
+final class Host {
+    static var shared: Host!
+
+    private struct Live {
+        var meta: Meta
+        var native: String
+        var items: [Item] = []
+        var loaded = false
+        var last: String?
+        var queue: [(String, [File])] = []
+        /// Bumped on every change to an item; devices catch up from the last one they saw.
+        var rev = 0
+        /// Changes whenever the items are rebuilt from the agent, so what devices kept no longer lines up.
+        var epoch = UUID().uuidString
+    }
+
+    private var sessions: [String: Live] = [:]
+    /// Subagent sessions the agents announced over ACP, `agent:childSessionId` → the parent's id in `sessions`.
+    private var children: [String: String] = [:]
+    /// Titles you gave sessions; they win over the agent's own, and cover agents that can't rename.
+    private var titles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(titles, forKey: "titles") }
+    }
+    /// Each agent's slash commands, from its last `available_commands_update`, kept across restarts.
+    private var commands: [Agent: [Command]] = (UserDefaults.standard.data(forKey: "commands"))
+        .flatMap { try? JSONDecoder().decode([Agent: [Command]].self, from: $0) } ?? [:]
+    private var index: [String: String] = [:]
+    /// Sessions Bit started (`agent:sessionId`); the agents' other sessions, from their CLIs and apps, aren't shown.
+    /// The first time, the sessions you'd already opened or renamed in Bit count as Bit's.
+    private var mine: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "mine")
+        ?? Array((UserDefaults.standard.dictionary(forKey: "read") ?? [:]).keys) + Array((UserDefaults.standard.dictionary(forKey: "titles") ?? [:]).keys)) {
+        didSet { UserDefaults.standard.set(Array(mine), forKey: "mine") }
+    }
+    private var loading: Set<String> = []
+    /// Items to send whole, and text appended to items since the last flush.
+    private var dirty: [String: Set<String>] = [:]
+    private var grown: [String: [String: (at: Int, text: String)]] = [:]
+    /// The metas and folders devices have, so a flush sends only what differs.
+    private var sent: [String: Meta] = [:]
+    private var sentDirs: [String] = []
+    private var listed = false
+    private var flushing = false
+    private var listeners: [(Message) -> Void] = []
+    private(set) var key: SymmetricKey
+    private var socket: Socket
+    private let local: Local
+    private var seen: [String: Date] = [:]
+    private let conns: [Agent: Conn]
+    private var call: Call!
+
+    init(key: SymmetricKey) {
+        self.key = key
+        socket = Socket(key: key, role: "mac")
+        local = Local(key: key)
+        conns = Dictionary(uniqueKeysWithValues: Agent.allCases.map { ($0, Conn($0)) })
+        for (agent, conn) in conns {
+            conn.onUpdate = { [weak self] in self?.update(agent, $0) }
+            conn.onQuota = { [weak self] in self?.quota(agent, $0) }
+            conn.onAsk = { [weak self] p, reply in self?.ask(agent, p, reply) ?? reply(["action": "cancel"]) }
+            conn.onExit = { [weak self] in self?.exited(agent) }
+        }
+        call = Call(tool: { [weak self] name, args in await self?.tool(name, args) ?? "{}" }, rundown: { [weak self] in self?.rundown() ?? "" })
+        call.emit = { [weak self] m in self?.emit(m) }
+        listeners.append { [weak self] m in self?.relay(m) }
+        listeners.append { [weak self] m in self?.local.send(m) }
+        local.onMessage = { [weak self] e in self?.remote(e) }
+        local.onOpen = { [weak self] in self?.snapshot() }
+        UserDefaults.standard.set(Array(mine), forKey: "mine")
+        Chrome.shared.start()
+        wire()
+        Task { await refresh() }
+    }
+
+    func rekey(_ new: SymmetricKey) {
+        socket.close()
+        key = new
+        local.key = new
+        socket = Socket(key: new, role: "mac")
+        wire()
+    }
+
+    private func wire() {
+        socket.onOpen = { [weak self] in self?.snapshot() }
+        socket.onMessage = { [weak self] e in self?.remote(e) }
+        socket.connect()
+    }
+
+    func listen(_ f: @escaping (Message) -> Void) {
+        listeners.append(f)
+        snapshot()
+    }
+
+    func handle(_ m: Message) {
+        switch m {
+        case .hello:
+            snapshot()
+            Task {
+                await refresh()
+                for a in Agent.allCases where a != .antigravity { if let q = try? await conns[a]!.call("quota/status", [:]) { quota(a, q) } }
+                await gravity()
+                emit(.usage(meters: usage))
+            }
+            for (a, d) in defaults { emit(.defaults(agent: a, settings: d)) }
+            for (a, c) in commands { emit(.commands(agent: a, list: c)) }
+            emit(.calling(state: call.state))
+        case .open(let id, let epoch, let rev):
+            mark(id)
+            Task { await open(id, epoch, rev) }
+        case .fetch(let ref):
+            if let data = Blobs.load(ref) { emit(.blob(ref: ref, data: data)) }
+        case .read(let id):
+            mark(id)
+        case .steer(let id):
+            Task { await steer(id) }
+        case .unqueue(let id, let index):
+            guard let s = sessions[id], s.queue.indices.contains(index) else { return }
+            sessions[id]!.queue.remove(at: index)
+            sessions[id]!.meta.queued.remove(at: index)
+            list()
+        case .create(let id, let agent, let dir, let text, let files):
+            guard sessions[id] == nil else { return }
+            let title = text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? "New"
+            sessions[id] = Live(meta: Meta(id: id, title: title, agent: agent, dir: dir), native: "", loaded: true)
+            emit(.session(id: id, items: [], epoch: sessions[id]!.epoch, rev: 0))
+            list()
+            Task {
+                do {
+                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp])
+                    guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
+                    sessions[id]?.native = sid
+                    index["\(agent.rawValue):\(sid)"] = id
+                    mine.insert("\(agent.rawValue):\(sid)")
+                    sessions[id]?.meta.settings = Host.settings(r)
+                    await free(agent, sid, r)
+                    await apply(id)
+                    await prompt(id, text, files)
+                } catch {
+                    add(id, Item(kind: .user, text: text))
+                    add(id, Item(kind: .error, text: error.localizedDescription))
+                    list()
+                }
+            }
+        case .send(let id, let text, let files):
+            Task {
+                if sessions[id]?.loaded == false { await open(id) }
+                await prompt(id, text, files)
+            }
+        case .answer(let id, let ask, let accept, let values):
+            answer(id, ask, accept, values)
+        case .rekey:
+            if let k = Key.load() { rekey(k) }
+        case .config(let id, let agent, let setting, let value):
+            choose(agent, setting, value)
+            guard let id, let s = sessions[id], !s.native.isEmpty else { return }
+            if let i = s.meta.settings?.firstIndex(where: { $0.id == setting }) { sessions[id]!.meta.settings![i].value = value }
+            list()
+            Task { await set(id, setting, value) }
+        case .device(let token, let sandbox):
+            Push.shared.add(token, sandbox)
+        case .offer(let sdp):
+            call.start(sdp)
+        case .hangup:
+            call.end()
+
+        case .rename(let id, let title):
+            let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, let s = sessions[id] else { return }
+            titles[id] = t
+            sessions[id]!.meta.title = t
+            list()
+            guard !s.native.isEmpty, s.meta.agent != .antigravity else { return }
+            Task { _ = try? await conns[s.meta.agent]!.call("session/set_title", ["sessionId": s.native, "title": t]) }
+        case .delete(let id):
+            guard let s = sessions.removeValue(forKey: id) else { return }
+            index = index.filter { $0.value != id }
+            // Out of Bit's own list too, so it stays gone even when the agent can't delete it.
+            mine.remove("\(s.meta.agent.rawValue):\(s.native)")
+            mine.remove(id)
+            list()
+            guard !s.native.isEmpty else { return }
+            Task {
+                // Antigravity's ACP server can't delete, so its CLI does.
+                if s.meta.agent == .antigravity { _ = await Adapters.run(["agy", "conversations", "clean", "--yes", s.native]) }
+                else { _ = try? await conns[s.meta.agent]!.call("session/delete", ["sessionId": s.native]) }
+            }
+        case .stop(let id):
+            guard let s = sessions[id] else { return }
+            conns[s.meta.agent]!.notify("session/cancel", ["sessionId": s.native])
+        default: break
+        }
+    }
+
+    // MARK: Relay
+
+    private func remote(_ e: Relay.Envelope) {
+        let now = Date()
+        seen = seen.filter { now.timeIntervalSince($0.value) < 300 }
+        guard abs(now.timeIntervalSince(e.at)) < 120, seen[e.nonce] == nil else { return }
+        seen[e.nonce] = now
+        handle(e.message)
+    }
+
+    private func relay(_ m: Message) { socket.send(m) }
+
+    // MARK: State
+
+    static let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
+
+    /// MCP servers every session gets, whichever agent: Bit's desktop (screenshots, clicks, typing) and your own Chrome,
+    /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README).
+    static let mcp: [[String: Any]] = [
+        ["name": "desktop", "command": Bundle.main.bundleURL.appending(path: "Contents/Helpers/bit-desktop").path, "args": [Any](), "env": [Any]()],
+        // One shared Chrome connection for every session (see Chrome.swift), so Chrome asks to allow it only once.
+        ["type": "http", "name": "chrome", "url": Chrome.url, "headers": [Any]()],
+    ]
+
+    private var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
+
+    /// Project folders, newest first; scanned on refresh rather than every time something changes.
+    private var folders: [String] = []
+
+    nonisolated private static func scan() -> [String] {
+        let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
+        var out: [(String, Date)] = []
+        for root in ["Desktop", "Developer", "code", "src"].map({ home.appending(path: $0) }) {
+            for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: .skipsHiddenFiles)) ?? [] {
+                let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+                if v?.isDirectory == true, url.pathExtension.isEmpty { out.append((url.path, v?.contentModificationDate ?? .distantPast)) }
+            }
+        }
+        return out.sorted { $0.1 > $1.1 }.map(\.0)
+    }
+
+    /// Folders sessions ran in, most recent first, then the rest.
+    private var dirs: [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var used = Set<String>(), recent: [String] = []
+        for m in metas where used.insert(m.dir).inserted { recent.append(m.dir) }
+        return recent + folders.filter { used.insert($0).inserted } + [home].filter { !used.contains($0) }
+    }
+
+    /// Something about the sessions changed; the next flush sends whichever metas differ.
+    private func list() {
+        listed = true
+        schedule()
+    }
+
+    /// Everything a device needs to start from, sent when one connects.
+    private func snapshot() {
+        let m = metas, d = dirs
+        sent = Dictionary(uniqueKeysWithValues: m.map { ($0.id, $0) })
+        sentDirs = d
+        emit(.sessions(metas: m, dirs: d, mac: Host.computer ?? "Mac"))
+    }
+
+    private func emit(_ m: Message) { for f in listeners { f(m) } }
+
+    private func refresh() async {
+        folders = await Task.detached { Host.scan() }.value
+        // Ask every agent at once; one slow to start shouldn't hold up the others.
+        let found = await withTaskGroup(of: (Agent, [String: Any]?).self) { group in
+            for agent in Agent.allCases {
+                let conn = conns[agent]!
+                group.addTask { @MainActor in (agent, try? await conn.call("session/list", [:])) }
+            }
+            var out: [Agent: [String: Any]] = [:]
+            for await (a, r) in group { out[a] = r }
+            return out
+        }
+        for agent in Agent.allCases {
+            guard let r = found[agent] ?? nil else { continue }
+            let listed = r["sessions"] as? [[String: Any]] ?? []
+            // Sessions deleted elsewhere (in the agent's app or CLI) drop off, unless the list is only a first page or Bit is in the middle of one.
+            if r["nextCursor"] == nil || r["nextCursor"] is NSNull {
+                let ids = Set(listed.compactMap { $0["sessionId"] as? String })
+                for (id, s) in sessions where s.meta.agent == agent && !s.native.isEmpty && !ids.contains(s.native) && !s.meta.running {
+                    sessions[id] = nil
+                    index = index.filter { $0.value != id }
+                }
+            }
+            for s in listed {
+                guard let sid = s["sessionId"] as? String, mine.contains("\(agent.rawValue):\(sid)"), let cwd = s["cwd"] as? String else { continue }
+                let title = (s["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
+                let updated = (s["updatedAt"] as? String).flatMap(Host.date) ?? .distantPast
+                if let id = index["\(agent.rawValue):\(sid)"] {
+                    sessions[id]?.meta.title = titles[id] ?? title
+                    if let u = sessions[id]?.meta.updated, updated > u { sessions[id]?.meta.updated = updated }
+                } else {
+                    let id = "\(agent.rawValue):\(sid)"
+                    index[id] = id
+                    sessions[id] = Live(meta: Meta(id: id, title: titles[id] ?? title, agent: agent, dir: cwd, updated: updated), native: sid)
+                    sessions[id]?.meta.context = (UserDefaults.standard.dictionary(forKey: "context") as? [String: Double])?[id]
+                    sessions[id]?.meta.read = reads[id].map(Date.init(timeIntervalSince1970:)) ?? updated
+                }
+            }
+        }
+        list()
+    }
+
+    private static func date(_ s: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
+    /// Loads a session from its agent if Bit doesn't have it yet. A device that already has it at the same epoch
+    /// gets only the items that changed after its revision; anything else gets the whole chat.
+    private func open(_ id: String, _ epoch: String? = nil, _ rev: Int = 0) async {
+        // A load already under way sends the whole chat when it finishes.
+        if loading.contains(id) { return }
+        await load(id)
+        guard let s = sessions[id], s.loaded else { return }
+        if epoch == s.epoch {
+            emit(.patch(id: id, items: s.items.filter { ($0.rev ?? 0) > rev }, epoch: s.epoch, rev: s.rev))
+        } else {
+            emit(.session(id: id, items: s.items, epoch: s.epoch, rev: s.rev))
+        }
+    }
+
+    private func load(_ id: String) async {
+        guard let s = sessions[id] else { return }
+        if !s.loaded {
+            sessions[id]!.loaded = true
+            sessions[id]!.items = []
+            loading.insert(id)
+            do {
+                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp])
+                sessions[id]?.meta.settings = Host.settings(r)
+                remember(s.meta.agent, Host.settings(r))
+                await free(s.meta.agent, s.native, r)
+            } catch {
+                sessions[id]?.loaded = false
+                sessions[id]?.items.append(Item(kind: .error, text: error.localizedDescription))
+            }
+            loading.remove(id)
+            sessions[id]?.last = nil
+            if sessions[id] != nil {
+                // The load rebuilt every item: number them afresh under a new epoch.
+                sessions[id]!.epoch = UUID().uuidString
+                sessions[id]!.rev = sessions[id]!.items.count
+                for i in sessions[id]!.items.indices { sessions[id]!.items[i].rev = i + 1 }
+                dirty[id] = nil
+                grown[id] = nil
+            }
+        }
+    }
+
+    /// A message as ACP content blocks (images inline, other files as links to a copy), and the files to show in the chat.
+    private static func content(_ text: String, _ files: [File]) -> ([[String: Any]], [File]) {
+        var blocks: [[String: Any]] = [["type": "text", "text": text]]
+        var shown: [File] = []
+        for f in files {
+            guard let data = f.data else { continue }
+            if f.image {
+                blocks.append(["type": "image", "data": data.base64EncodedString(), "mimeType": f.mime])
+                shown.append(File(name: f.name, mime: "image/jpeg", data: shrink(data, 800, quality: 0.7)))
+            } else {
+                let dir = Adapters.folder.appending(path: "files/\(UUID().uuidString)")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appending(path: f.name)
+                try? data.write(to: url)
+                blocks.append(["type": "resource_link", "uri": url.absoluteString, "name": f.name, "mimeType": f.mime])
+                shown.append(File(name: f.name, mime: f.mime))
+            }
+        }
+        return (blocks, shown)
+    }
+
+    /// Steering: the queued messages go into the running turn now, where the agent supports it (Claude and Codex).
+    private func steer(_ id: String) async {
+        guard let s = sessions[id], s.meta.running, !s.queue.isEmpty, s.meta.agent != .antigravity, !s.native.isEmpty else { return }
+        let queued = s.queue
+        let parts = queued.map { Host.content($0.0, $0.1) }
+        let blocks = parts.flatMap(\.0)
+        sessions[id]!.queue = []
+        sessions[id]!.meta.queued = []
+        list()
+        do {
+            _ = try await conns[s.meta.agent]!.call("_session/steering", ["sessionId": s.native, "prompt": blocks])
+            for ((text, _), (_, shown)) in zip(queued, parts) {
+                add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown)))
+            }
+        } catch {
+            // Not taken: they wait for the turn to end, as before.
+            sessions[id]!.queue = queued + (sessions[id]?.queue ?? [])
+            sessions[id]!.meta.queued = queued.map(\.0) + (sessions[id]?.meta.queued ?? [])
+            list()
+        }
+    }
+
+    /// An adapter stopped: its sessions are no longer open in it, so each loads again (from the agent's own transcript) when next used.
+    private func exited(_ agent: Agent) {
+        for (id, s) in sessions where s.meta.agent == agent {
+            sessions[id]!.loaded = false
+            loading.remove(id)
+        }
+        list()
+        // Sessions that were working come back now (with whatever they did) rather than on the next tap.
+        for (id, s) in sessions where s.meta.agent == agent && s.meta.running && !s.native.isEmpty {
+            Task { await open(id) }
+        }
+    }
+
+    private func prompt(_ id: String, _ text: String, _ files: [File] = []) async {
+        // A queued message after the adapter restarted: open the session in the new one first.
+        if sessions[id]?.loaded == false { await open(id) }
+        while loading.contains(id) { try? await Task.sleep(for: .milliseconds(200)) }
+        guard let s = sessions[id], !s.native.isEmpty else { return }
+        if s.meta.running {
+            sessions[id]!.queue.append((text, files))
+            sessions[id]!.meta.queued.append(text)
+            list()
+            return
+        }
+        let (blocks, shown) = Host.content(text, files)
+        add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown)))
+        sessions[id]!.meta.running = true
+        sessions[id]!.meta.started = Date()
+        sessions[id]!.meta.ended = nil
+        sessions[id]!.meta.updated = Date()
+        sessions[id]!.meta.subagents.removeAll(where: \.done)
+        sessions[id]!.meta.suggestion = nil
+        list()
+        do {
+            _ = try await conns[s.meta.agent]!.call("session/prompt", ["sessionId": s.native, "prompt": blocks])
+        } catch {
+            add(id, Item(kind: .error, text: error.localizedDescription))
+        }
+        sessions[id]?.meta.running = false
+        sessions[id]?.meta.activity = nil
+        sessions[id]?.meta.ended = Date()
+        sessions[id]?.meta.updated = Date()
+        if let s = sessions[id], let last = s.items.last(where: { $0.kind == .text && !$0.text.isEmpty }) {
+            alert(s.meta.title, last.text, id, s.meta.agent)
+        }
+        if sessions[id]?.meta.agent == .antigravity { Task { await gravity() } }
+        if let a = sessions[id]?.meta.ask {
+            replies.removeValue(forKey: a.id)?(["action": "cancel"])
+            sessions[id]?.meta.ask = nil
+        }
+        flush()
+        list()
+        if let next = sessions[id]?.queue.first {
+            sessions[id]!.queue.removeFirst()
+            sessions[id]!.meta.queued.removeFirst()
+            await prompt(id, next.0, next.1)
+        }
+    }
+
+    // MARK: Settings
+
+    /// The agent's default pick per setting, applied to every new session.
+    private var chosen: [String: [String: String]] = UserDefaults.standard.dictionary(forKey: "chosen") as? [String: [String: String]] ?? [:]
+    /// What new sessions of each agent offer, so a new chat can show the picker before it exists.
+    private var defaults: [Agent: [Setting]] = (UserDefaults.standard.data(forKey: "defaults")).flatMap { try? JSONDecoder().decode([Agent: [Setting]].self, from: $0) } ?? [:]
+
+    static func settings(_ r: [String: Any]) -> [Setting]? {
+        guard let list = r["configOptions"] as? [[String: Any]] else { return nil }
+        let out = list.compactMap { o -> Setting? in
+            guard let id = o["id"] as? String, let kind = o["category"] as? String, ["model", "thought_level", "speed"].contains(kind),
+                  let value = o["currentValue"] as? String, let options = o["options"] as? [[String: Any]] else { return nil }
+            let choices = options.compactMap { c in (c["value"] as? String).map { Setting.Choice(value: $0, name: c["name"] as? String ?? $0, about: c["description"] as? String) } }
+            return Setting(id: id, name: o["name"] as? String ?? id, kind: kind, value: value, choices: choices)
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private func choose(_ agent: Agent, _ setting: String, _ value: String) {
+        chosen[agent.rawValue, default: [:]][setting] = value
+        UserDefaults.standard.set(chosen, forKey: "chosen")
+        remember(agent, defaults[agent])
+    }
+
+    /// Keeps what the agent offers, showing the default picks where it still offers them.
+    private func remember(_ agent: Agent, _ settings: [Setting]?) {
+        guard var settings else { return }
+        let picks = chosen[agent.rawValue] ?? [:]
+        for i in settings.indices {
+            if let v = picks[settings[i].id], settings[i].choices.contains(where: { $0.value == v }) { settings[i].value = v }
+        }
+        defaults[agent] = settings
+        UserDefaults.standard.set(try? JSONEncoder().encode(defaults), forKey: "defaults")
+        emit(.defaults(agent: agent, settings: settings))
+    }
+
+    /// Every session runs with no permission prompts: the agent's most open mode. Antigravity has no bypass,
+    /// so it gets Auto; anything it still asks is approved by `Conn` anyway.
+    static let open = ["bypassPermissions", "agent-full-access", "auto"]
+
+    private func free(_ agent: Agent, _ sid: String, _ r: [String: Any]) async {
+        guard let modes = r["modes"] as? [String: Any] else { return }
+        let ids = (modes["availableModes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        guard let want = Host.open.first(where: ids.contains), modes["currentModeId"] as? String != want else { return }
+        _ = try? await conns[agent]!.call("session/set_mode", ["sessionId": sid, "modeId": want])
+    }
+
+    /// Gives a new session the agent's default picks, model first since it changes what the others offer.
+    private func apply(_ id: String) async {
+        guard let agent = sessions[id]?.meta.agent else { return }
+        let picks = chosen[agent.rawValue] ?? [:]
+        for (setting, value) in picks.filter({ $0.key == "model" }) + picks.filter({ $0.key != "model" }) {
+            guard let s = sessions[id]?.meta.settings?.first(where: { $0.id == setting }), s.value != value, s.choices.contains(where: { $0.value == value }) else { continue }
+            await set(id, setting, value)
+        }
+        remember(agent, sessions[id]?.meta.settings)
+        list()
+    }
+
+    private func set(_ id: String, _ setting: String, _ value: String) async {
+        guard let s = sessions[id] else { return }
+        if let r = try? await conns[s.meta.agent]!.call("session/set_config_option", ["sessionId": s.native, "configId": setting, "value": value]), let settings = Host.settings(r) {
+            sessions[id]?.meta.settings = settings
+        }
+        list()
+    }
+
+    // MARK: Alerts
+
+    /// A push to the phones, and news for the orchestrator: said on a call that's going, or a reason to ring.
+    private func alert(_ title: String, _ body: String, _ id: String, _ agent: Agent = .claude) {
+        Push.shared.send(title, body, id, agent)
+        latest[id] = String(body.prefix(1500))
+        call.news("\(agent.name), in “\(title)”: \(body.prefix(600))")
+    }
+
+    // MARK: Orchestrator tools
+
+    /// The last thing each session said or asked, for calls about sessions that aren't open.
+    private var latest: [String: String] = [:]
+
+    /// What a call opens with: questions waiting, finished work you haven't read, and what's running.
+    private func rundown() -> String {
+        func unread(_ m: Meta) -> Bool { !m.running && m.updated > (m.read ?? .distantFuture).addingTimeInterval(1) }
+        func said(_ m: Meta) -> String {
+            let text = latest[m.id] ?? sessions[m.id]?.items.last(where: { $0.kind == .text && !$0.text.isEmpty })?.text
+            return text.map { ": " + String($0.prefix(600)) } ?? ""
+        }
+        var lines: [String] = []
+        for m in metas where m.ask != nil { lines.append("Waiting on the user — \(m.agent.name), “\(m.title)”: \(m.ask!.message)") }
+        for m in metas where m.ask == nil && unread(m) { lines.append("Finished, unread — \(m.agent.name), “\(m.title)”" + said(m)) }
+        for m in metas where m.running && m.ask == nil { lines.append("Working — \(m.agent.name), “\(m.title)”" + (m.activity.map { ": \($0)" } ?? "")) }
+        return lines.prefix(12).joined(separator: "\n")
+    }
+
+    /// Runs one of the call's tools and answers in JSON for the backend model.
+    private func tool(_ name: String, _ args: [String: Any]) async -> String {
+        func json(_ v: Any) -> String { (try? JSONSerialization.data(withJSONObject: v)).map { String(decoding: $0, as: UTF8.self) } ?? "{}" }
+        func find() -> String? {
+            guard let s = args["session"] as? String else { return nil }
+            if sessions[s] != nil { return s }
+            return metas.first { $0.id.hasSuffix(s) || $0.title.localizedCaseInsensitiveContains(s) }?.id
+        }
+        let ago = RelativeDateTimeFormatter()
+        func state(_ m: Meta) -> String {
+            if let a = m.ask { return "waiting on the user: \(a.message)" }
+            if m.running { return "working" + (m.activity.map { ": \($0)" } ?? "") }
+            return m.updated > (m.read ?? .distantFuture).addingTimeInterval(1) ? "finished, not read yet" : "idle"
+        }
+        switch name {
+        case "sessions":
+            let list = metas.prefix(25).map { m -> [String: Any] in
+                ["session": m.id, "agent": m.agent.name, "title": m.title, "folder": URL(filePath: m.dir).lastPathComponent,
+                 "state": state(m), "updated": ago.localizedString(for: m.updated, relativeTo: Date())]
+            }
+            return json(["sessions": list, "folders": dirs.prefix(20).map { URL(filePath: $0).lastPathComponent }])
+        case "catch_up":
+            guard let id = find(), let m = sessions[id]?.meta else { return json(["error": "No such session"]) }
+            if sessions[id]?.loaded == false { await open(id) }
+            let items = sessions[id]?.items ?? []
+            var out: [String: Any] = ["title": m.title, "agent": m.agent.name, "folder": URL(filePath: m.dir).lastPathComponent, "state": state(m)]
+            out["last_user_message"] = items.last { $0.kind == .user && !$0.text.isEmpty }.map { String($0.text.prefix(600)) }
+            out["last_reply"] = items.last { $0.kind == .text && !$0.text.isEmpty }.map { String($0.text.suffix(2500)) }
+            if let a = m.ask {
+                out["question"] = ["message": a.message, "permission": a.permission as Any,
+                                   "options": a.fields.flatMap { $0.options.map(\.title) }]
+            }
+            mark(id)
+            return json(out)
+        case "send":
+            guard let id = find(), let text = args["message"] as? String else { return json(["error": "No such session"]) }
+            let busy = sessions[id]?.meta.running == true
+            handle(.send(id: id, text: text, files: []))
+            return json(["sent": true, "queued_behind_current_turn": busy])
+        case "start":
+            guard let agent = Agent(rawValue: args["agent"] as? String ?? ""), let text = args["message"] as? String else { return json(["error": "Need an agent and a message"]) }
+            let name = (args["folder"] as? String ?? "").lowercased()
+            guard let dir = dirs.first(where: { URL(filePath: $0).lastPathComponent.lowercased() == name })
+                ?? dirs.first(where: { URL(filePath: $0).lastPathComponent.lowercased().contains(name) }), !name.isEmpty else {
+                return json(["error": "No folder called \(name)", "folders": dirs.prefix(20).map { URL(filePath: $0).lastPathComponent }])
+            }
+            let id = UUID().uuidString
+            handle(.create(id: id, agent: agent, dir: dir, text: text, files: []))
+            return json(["started": true, "session": id])
+        case "rename":
+            guard let id = find(), let title = args["title"] as? String, !title.isEmpty else { return json(["error": "No such session"]) }
+            handle(.rename(id: id, title: title))
+            return json(["renamed": title])
+        case "stop":
+            guard let id = find() else { return json(["error": "No such session"]) }
+            handle(.stop(id: id))
+            return json(["stopped": true])
+        case "answer":
+            guard let id = find(), let a = sessions[id]?.meta.ask, let reply = args["answer"] as? String else { return json(["error": "That session isn't waiting on a question"]) }
+            if a.permission != nil {
+                let yes = ["allow", "yes", "approve", "ok", "go"].contains { reply.lowercased().contains($0) }
+                handle(.answer(id: id, ask: a.id, accept: yes, values: [:]))
+                return json(["answered": yes ? "allowed" : "denied"])
+            }
+            var values: [String: [String]] = [:]
+            if let f = a.fields.first(where: { $0.kind == .one || $0.kind == .many }),
+               let o = f.options.first(where: { reply.localizedCaseInsensitiveContains($0.title) || $0.title.localizedCaseInsensitiveContains(reply) }) {
+                values[f.key] = [o.value]
+            } else if let f = a.fields.first(where: { $0.kind == .text }) {
+                values[f.key] = [reply]
+            }
+            handle(.answer(id: id, ask: a.id, accept: true, values: values))
+            return json(["answered": true])
+        case "usage":
+            return json(["meters": usage.map { ["agent": $0.agent.name, "limit": $0.label, "used_percent": Int(($0.percent ?? 0).rounded()),
+                                                 "resets": $0.resets.map { ago.localizedString(for: $0, relativeTo: Date()) } as Any] }])
+        default:
+            return json(["error": "Unknown tool"])
+        }
+    }
+
+    // MARK: Read
+
+    private var reads: [String: Double] = UserDefaults.standard.dictionary(forKey: "read") as? [String: Double] ?? [:]
+
+    /// Someone looked at the session, so its dot goes away on every device.
+    private func mark(_ id: String) {
+        guard sessions[id] != nil else { return }
+        let now = Date()
+        sessions[id]!.meta.read = now
+        reads[id] = now.timeIntervalSince1970
+        UserDefaults.standard.set(reads, forKey: "read")
+        list()
+    }
+
+    // MARK: Usage
+
+    private var meters: [Agent: [Usage]] = Dictionary(uniqueKeysWithValues: Agent.allCases.compactMap { a in
+        UserDefaults.standard.data(forKey: "usage." + a.rawValue).flatMap { try? JSONDecoder().decode([Usage].self, from: $0) }.map { (a, $0) }
+    })
+    private var usage: [Usage] { Agent.allCases.flatMap { meters[$0] ?? [] } }
+
+    /// Antigravity reports usage through its CLI: per model group, a weekly and a 5-hour limit.
+    private func gravity() async {
+        guard let data = await Adapters.run(["agy", "usage", "--json"]),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let groups = ((json["command"] as? [String: Any])?["data"] as? [String: Any])?["groups"] as? [[String: Any]] else { return }
+        var out: [Usage] = []
+        for g in groups {
+            let group = (g["name"] as? String ?? "").replacingOccurrences(of: " models", with: "").replacingOccurrences(of: " Models", with: "").replacingOccurrences(of: " and ", with: " & ")
+            for b in g["buckets"] as? [[String: Any]] ?? [] {
+                guard let left = (b["remaining_fraction"] as? NSNumber)?.doubleValue else { continue }
+                let window = b["window"] as? String == "5h" ? "5-hour" : b["window"] as? String ?? ""
+                out.append(Usage(id: "antigravity:\(b["id"] ?? window)", agent: .antigravity, label: "\(group) \(window)", percent: (1 - left) * 100, resets: (b["reset_time"] as? String).flatMap(Host.date)))
+            }
+        }
+        guard !out.isEmpty, meters[.antigravity] != out else { return }
+        meters[.antigravity] = out
+        UserDefaults.standard.set(try? JSONEncoder().encode(out), forKey: "usage.antigravity")
+        emit(.usage(meters: usage))
+    }
+
+    private func quota(_ agent: Agent, _ p: [String: Any]) {
+        guard let pools = p["pools"] as? [[String: Any]], !pools.isEmpty else { return }
+        var out: [Usage] = []
+        for pool in pools {
+            for m in pool["meters"] as? [[String: Any]] ?? [] where m["usedPercent"] != nil {
+                let label = m["label"] as? String ?? pool["label"] as? String ?? pool["poolId"] as? String ?? "Usage"
+                var note: String?
+                if let r = m["remaining"] as? NSNumber { note = "\(r) \(m["unit"] as? String ?? "") left" }
+                if pool["state"] as? String == "exhausted" || m["status"] as? String == "exceeded" { note = (note.map { $0 + " · " } ?? "") + "used up" }
+                out.append(Usage(id: "\(agent.rawValue):\(pool["poolId"] ?? ""):\(m["meterId"] ?? label)", agent: agent, label: label, percent: (m["usedPercent"] as? NSNumber)?.doubleValue, resets: (m["resetsAt"] as? String).flatMap(Host.date), note: note))
+            }
+        }
+        guard !out.isEmpty, meters[agent] != out else { return }
+        meters[agent] = out
+        UserDefaults.standard.set(try? JSONEncoder().encode(meters[agent]), forKey: "usage." + agent.rawValue)
+        emit(.usage(meters: usage))
+    }
+
+    // MARK: Asks
+
+    private var replies: [String: ([String: Any]) -> Void] = [:]
+    private var kinds: [String: [String: Ask.Field.Kind]] = [:]
+
+    private func ask(_ agent: Agent, _ p: [String: Any], _ reply: @escaping ([String: Any]) -> Void) {
+        let sid = p["sessionId"] as? String
+        guard let id = sid.flatMap({ index["\(agent.rawValue):\($0)"] ?? children["\(agent.rawValue):\($0)"] }) ?? sessions.values.first(where: { $0.meta.running && $0.meta.agent == agent })?.meta.id else {
+            return reply(["action": "cancel"])
+        }
+        var fields: [Ask.Field] = []
+        let schema = p["requestedSchema"] as? [String: Any] ?? [:]
+        let props = schema["properties"] as? [String: [String: Any]] ?? [:]
+        func options(_ list: Any?) -> [Ask.Option] {
+            if let list = list as? [[String: Any]] {
+                return list.compactMap { o in (o["const"] as? String).map { Ask.Option(value: $0, title: o["title"] as? String ?? $0, about: o["description"] as? String) } }
+            }
+            return (list as? [String] ?? []).map { Ask.Option(value: $0, title: $0) }
+        }
+        for key in props.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+            let f = props[key]!, type = f["type"] as? String ?? "string"
+            var kind = Ask.Field.Kind.text, opts: [Ask.Option] = []
+            switch type {
+            case "array":
+                let items = f["items"] as? [String: Any] ?? [:]
+                kind = .many
+                opts = options(items["anyOf"] ?? items["oneOf"] ?? items["enum"])
+            case "boolean": kind = .flag
+            case "number", "integer": kind = .number
+            default:
+                opts = options(f["oneOf"] ?? f["anyOf"] ?? f["enum"])
+                if !opts.isEmpty { kind = .one }
+            }
+            fields.append(Ask.Field(key: key, title: f["title"] as? String ?? key, about: f["description"] as? String, kind: kind, options: opts))
+        }
+        let a = Ask(id: UUID().uuidString, message: p["message"] as? String ?? "", url: p["mode"] as? String == "url" ? p["url"] as? String : nil, fields: fields)
+        if let old = sessions[id]?.meta.ask { replies.removeValue(forKey: old.id)?(["action": "cancel"]) }
+        replies[a.id] = reply
+        kinds[a.id] = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.kind) })
+        sessions[id]?.meta.ask = a
+        list()
+        alert(sessions[id]?.meta.title ?? "Bit", a.message.isEmpty ? "Needs your input" : a.message, id, agent)
+    }
+
+    private func answer(_ id: String, _ ask: String, _ accept: Bool, _ values: [String: [String]]) {
+        guard let reply = replies.removeValue(forKey: ask) else { return }
+        var content: [String: Any] = [:]
+        for (key, v) in values {
+            switch kinds[ask]?[key] {
+            case .many: content[key] = v
+            case .flag: content[key] = v.first == "true"
+            case .number: if let n = v.first.flatMap(Double.init) { content[key] = n }
+            default: if let s = v.first, !s.isEmpty { content[key] = s }
+            }
+        }
+        kinds[ask] = nil
+        reply(accept ? ["action": "accept", "content": content] : ["action": "decline"])
+        if sessions[id]?.meta.ask?.id == ask { sessions[id]?.meta.ask = nil }
+        list()
+    }
+
+    private func add(_ id: String, _ item: Item) {
+        sessions[id]?.items.append(item)
+        sessions[id]?.last = nil
+        changed(id, item.id)
+    }
+
+    /// An item changed: it gets the session's next revision and goes out whole on the next flush.
+    private func changed(_ id: String, _ item: String) {
+        guard !loading.contains(id), let i = sessions[id]?.items.lastIndex(where: { $0.id == item }) else { return }
+        sessions[id]!.rev += 1
+        sessions[id]!.items[i].rev = sessions[id]!.rev
+        dirty[id, default: []].insert(item)
+        grown[id]?[item] = nil
+        schedule()
+    }
+
+    /// Text appended to an item: unless the item goes out whole anyway, only the new characters do.
+    private func grow(_ id: String, _ i: Int, _ text: String) {
+        let item = sessions[id]!.items[i].id, at = sessions[id]!.items[i].text.utf8.count
+        sessions[id]!.items[i].text += text
+        guard !loading.contains(id) else { return }
+        sessions[id]!.rev += 1
+        sessions[id]!.items[i].rev = sessions[id]!.rev
+        if dirty[id]?.contains(item) != true {
+            let before = grown[id]?[item]
+            grown[id, default: [:]][item] = (before?.at ?? at, (before?.text ?? "") + text)
+        }
+        schedule()
+    }
+
+    /// Streams arrive a token at a time; changes go out in batches, a frame or two apart.
+    private func schedule() {
+        guard !flushing else { return }
+        flushing = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            flush()
+        }
+    }
+
+    private func flush() {
+        flushing = false
+        if listed {
+            listed = false
+            var now = Set<String>()
+            for m in metas {
+                now.insert(m.id)
+                if sent[m.id] != m {
+                    sent[m.id] = m
+                    emit(.meta(m))
+                }
+            }
+            for id in sent.keys where !now.contains(id) {
+                sent[id] = nil
+                emit(.removed(id: id))
+            }
+            let d = dirs
+            if d != sentDirs {
+                sentDirs = d
+                emit(.dirs(d))
+            }
+        }
+        // In revision order, so a device that drops off mid-batch has everything up to the last revision it got.
+        var out: [(Int, Message)] = []
+        for (id, set) in dirty {
+            for item in sessions[id]?.items ?? [] where set.contains(item.id) { out.append((item.rev ?? 0, .item(id: id, item: item))) }
+        }
+        for (id, map) in grown {
+            for (item, g) in map {
+                guard let rev = sessions[id]?.items.last(where: { $0.id == item })?.rev else { continue }
+                out.append((rev, .delta(id: id, item: item, at: g.at, text: g.text, rev: rev)))
+            }
+        }
+        dirty = [:]
+        grown = [:]
+        for (_, m) in out.sorted(by: { $0.0 < $1.0 }) { emit(m) }
+    }
+
+    // MARK: ACP
+
+    private func update(_ agent: Agent, _ p: [String: Any]) {
+        if let sid = p["sessionId"] as? String, let parent = children["\(agent.rawValue):\(sid)"] {
+            return child(parent, sid, p["update"] as? [String: Any] ?? [:])
+        }
+        guard let sid = p["sessionId"] as? String, let id = index["\(agent.rawValue):\(sid)"], sessions[id] != nil, let u = p["update"] as? [String: Any] else { return }
+        let content = u["content"] as? [String: Any], text = content?["text"] as? String
+        switch u["sessionUpdate"] as? String {
+        case "user_message_chunk":
+            guard loading.contains(id) else { return }
+            if let f = Host.picture(content) {
+                if let i = sessions[id]!.items.indices.last, sessions[id]!.items[i].kind == .user { sessions[id]!.items[i].files = (sessions[id]!.items[i].files ?? []) + [f] }
+                else { add(id, Item(kind: .user, text: "", files: [f])) }
+            } else if let text {
+                chunk(id, .user, text, u["messageId"] as? String)
+            }
+        case "agent_message_chunk":
+            if let f = Host.picture(content) { add(id, Item(kind: .text, text: "", files: [f])) }
+            guard let text else { return }
+            chunk(id, .text, text, u["messageId"] as? String)
+        case "tool_call", "tool_call_update":
+            guard let call = u["toolCallId"] as? String else { return }
+            let title = (u["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (u["name"] as? String)
+            if let title, sessions[id]!.meta.running, !loading.contains(id), u["status"] as? String != "completed", sessions[id]!.meta.activity != title {
+                sessions[id]!.meta.activity = title
+                list()
+            }
+            if let i = sessions[id]!.items.firstIndex(where: { $0.id == call }) {
+                if let title { sessions[id]!.items[i].text = title }
+                changed(id, call)
+            } else if let title {
+                add(id, Item(id: call, kind: .tool, text: title))
+            }
+            let pictures = (u["content"] as? [[String: Any]] ?? []).compactMap { Host.picture($0["content"] as? [String: Any]) }
+            if !pictures.isEmpty, !sessions[id]!.items.contains(where: { $0.id == call + ":image" }) {
+                add(id, Item(id: call + ":image", kind: .text, text: "", files: pictures))
+            }
+        case "usage_update":
+            if let used = (u["used"] as? NSNumber)?.doubleValue, let size = (u["size"] as? NSNumber)?.doubleValue, size > 0 {
+                let c = (used / size * 100).rounded()
+                if sessions[id]!.meta.context != c {
+                    sessions[id]!.meta.context = c
+                    var saved = UserDefaults.standard.dictionary(forKey: "context") as? [String: Double] ?? [:]
+                    saved[id] = c
+                    UserDefaults.standard.set(saved, forKey: "context")
+                    list()
+                }
+            }
+        case "config_option_update":
+            if let settings = Host.settings(u) {
+                sessions[id]!.meta.settings = settings
+                list()
+            }
+        case "prompt_suggestions_update":
+            let first = (u["suggestions"] as? [[String: Any]])?.first?["prompt"] as? [[String: Any]]
+            let text = first?.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            let s = text.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) }
+            if sessions[id]!.meta.suggestion != s {
+                sessions[id]!.meta.suggestion = s
+                list()
+            }
+        case "available_commands_update":
+            let list = (u["availableCommands"] as? [[String: Any]] ?? []).compactMap { c -> Command? in
+                guard let name = c["name"] as? String, !name.isEmpty else { return nil }
+                let hint = (c["input"] as? [String: Any])?["hint"] as? String
+                return Command(name: name, about: (c["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }, hint: hint)
+            }
+            guard !list.isEmpty, commands[agent] != list else { return }
+            commands[agent] = list
+            UserDefaults.standard.set(try? JSONEncoder().encode(commands), forKey: "commands")
+            emit(.commands(agent: agent, list: list))
+        case "subagent_update":
+            guard let child = u["sessionId"] as? String else { return }
+            children["\(agent.rawValue):\(child)"] = id
+            var subs = sessions[id]!.meta.subagents
+            let i = subs.firstIndex { $0.id == child } ?? {
+                subs.append(Sub(id: child, name: "Subagent", started: Date()))
+                return subs.count - 1
+            }()
+            let title = (u["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let about = (u["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if let title { subs[i].name = title } else if let about, subs[i].name == "Subagent" { subs[i].name = about }
+            if let about, about != subs[i].name { subs[i].about = about }
+            if let state = u["state"] as? [String: Any] {
+                switch state["state"] as? String {
+                case "running":
+                    subs[i].done = false
+                    subs[i].waiting = nil
+                    subs[i].end = nil
+                    subs[i].ended = nil
+                case "requires_action":
+                    subs[i].waiting = true
+                case "idle":
+                    subs[i].done = true
+                    subs[i].waiting = nil
+                    subs[i].activity = nil
+                    subs[i].ended = Date()
+                    let stop = state["stopReason"] as? String
+                    subs[i].end = stop == "cancelled" ? "cancelled" : stop == "error" ? "failed" : nil
+                default: break
+                }
+            }
+            if subs != sessions[id]!.meta.subagents {
+                sessions[id]!.meta.subagents = subs
+                list()
+            }
+        case "session_info_update":
+            if let title = u["title"] as? String, !title.isEmpty, titles[id] == nil || titles[id] == title {
+                sessions[id]!.meta.title = title
+                list()
+            }
+        default: break
+        }
+    }
+
+    /// An update from a subagent's own session: what it's doing goes on its row in the parent.
+    private func child(_ parent: String, _ sid: String, _ u: [String: Any]) {
+        guard let i = sessions[parent]?.meta.subagents.firstIndex(where: { $0.id == sid }) else { return }
+        var doing = sessions[parent]!.meta.subagents[i].activity
+        switch u["sessionUpdate"] as? String {
+        case "tool_call", "tool_call_update":
+            let title = (u["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if let title, u["status"] as? String != "completed", u["status"] as? String != "failed" { doing = title }
+        case "agent_message_chunk":
+            doing = "Writing"
+        case "agent_thought_chunk":
+            doing = "Thinking"
+        default: return
+        }
+        guard !sessions[parent]!.meta.subagents[i].done, doing != sessions[parent]!.meta.subagents[i].activity else { return }
+        sessions[parent]!.meta.subagents[i].activity = doing
+        list()
+    }
+
+    /// An image content block, shrunk for the screen.
+    private static func picture(_ c: [String: Any]?) -> File? {
+        guard let c, c["type"] as? String == "image", let b64 = c["data"] as? String, let data = Data(base64Encoded: b64) else { return nil }
+        return Blobs.stash([File(name: "image", mime: "image/jpeg", data: shrink(data, 1400, quality: 0.75) ?? data)])?.first
+    }
+
+    private func chunk(_ id: String, _ kind: Item.Kind, _ text: String, _ message: String?) {
+        let key = "\(kind.rawValue):\(message ?? "")"
+        if sessions[id]!.last == key, let i = sessions[id]!.items.indices.last {
+            grow(id, i, text)
+        } else {
+            add(id, Item(kind: kind, text: text))
+            sessions[id]!.last = key
+        }
+        // Claude Code's summary after compacting and its own notices come back as user messages; they're not something you said.
+        if kind == .user, let i = sessions[id]!.items.indices.last {
+            let t = sessions[id]!.items[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("This session is being continued from a previous conversation") || t.hasPrefix("<task-notification>") || t.hasPrefix("<system-reminder>") {
+                sessions[id]!.items[i].kind = .tool
+            }
+        }
+    }
+}
+
+/// One ACP adapter process speaking JSON-RPC over stdio, started on first use and restarted after it exits.
+@MainActor
+final class Conn {
+    let agent: Agent
+    var onUpdate: ([String: Any]) -> Void = { _ in }
+    var onQuota: ([String: Any]) -> Void = { _ in }
+    var onAsk: ([String: Any], @escaping ([String: Any]) -> Void) -> Void = { $1(["action": "cancel"]) }
+    /// The adapter stopped (or was stopped for not answering): every session it had is gone from it.
+    var onExit: () -> Void = {}
+    private var input: FileHandle?
+    private var process: Process?
+    /// Pings still waiting for an answer.
+    private var pings: Set<Int> = []
+    private var watch: Task<Void, Never>?
+    private var next = 0
+    private var waiting: [Int: CheckedContinuation<Any, Error>] = [:]
+    private var ready: Task<Void, Error>?
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ s: String) { errorDescription = s }
+    }
+
+    init(_ agent: Agent) { self.agent = agent }
+
+    func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        try await start()
+        return try await raw(method, params) as? [String: Any] ?? [:]
+    }
+
+    func notify(_ method: String, _ params: [String: Any]) {
+        write(["jsonrpc": "2.0", "method": method, "params": params])
+    }
+
+    private func raw(_ method: String, _ params: [String: Any]) async throws -> Any {
+        next += 1
+        let id = next
+        return try await withCheckedThrowingContinuation { c in
+            waiting[id] = c
+            write(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        }
+    }
+
+    private func write(_ m: [String: Any]) {
+        guard let input, let data = try? JSONSerialization.data(withJSONObject: m) else { return }
+        do { try input.write(contentsOf: data + Data([10])) } catch {
+            log("couldn't write to it: \(error.localizedDescription); restarting it")
+            process?.terminate()
+        }
+    }
+
+    /// Every 30 s, while it runs, the adapter must answer a ping (any answer, an error too) within 30 s.
+    /// One that doesn't is wedged: nothing it says reaches Bit, so it's stopped and starts afresh on next use.
+    private func guardIt(_ p: Process) {
+        watch?.cancel()
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, p.isRunning, self.process === p else { return }
+                self.next += 1
+                let id = self.next
+                self.pings.insert(id)
+                self.write(["jsonrpc": "2.0", "id": id, "method": "bit/ping", "params": [String: Any]()])
+                try? await Task.sleep(for: .seconds(30))
+                guard p.isRunning, self.process === p else { return }
+                if self.pings.remove(id) != nil {
+                    self.log("no answer to a ping in 30 s; restarting it")
+                    p.terminate()
+                    return
+                }
+            }
+        }
+    }
+
+    /// `~/Library/Logs/Bit/<agent>.log`: the adapter's own errors and why Bit restarted it.
+    private var logURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Bit/\(agent.rawValue).log")
+    }
+
+    private func log(_ line: String) {
+        let dir = logURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logURL.path) { FileManager.default.createFile(atPath: logURL.path, contents: nil) }
+        guard let h = try? FileHandle(forWritingTo: logURL) else { return }
+        _ = try? h.seekToEnd()
+        try? h.write(contentsOf: Data("\(ISO8601DateFormatter().string(from: Date())) bit: \(line)\n".utf8))
+        try? h.close()
+    }
+
+    private func start() async throws {
+        if let ready { return try await ready.value }
+        let t = Task { try await launch() }
+        ready = t
+        do { try await t.value } catch {
+            ready = nil
+            throw error
+        }
+    }
+
+    private func launch() async throws {
+        let command = try await Adapters.command(agent)
+        let p = Process(), stdin = Pipe(), stdout = Pipe()
+        p.executableURL = URL(filePath: "/bin/zsh")
+        p.arguments = ["-lc", #"exec "$0" "$@""#] + command
+        p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        p.environment = Adapters.env
+        p.standardInput = stdin
+        p.standardOutput = stdout
+        log("starting")
+        p.standardError = (try? FileHandle(forWritingTo: logURL)).map { _ = try? $0.seekToEnd(); return $0 } ?? FileHandle.nullDevice
+        let lines = Lines { [weak self] line in Task { @MainActor in self?.receive(line) } }
+        stdout.fileHandleForReading.readabilityHandler = { h in lines.feed(h.availableData) }
+        p.terminationHandler = { [weak self] p in
+            stdout.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor in
+                guard let self else { return }
+                self.log("stopped (status \(p.terminationStatus))")
+                self.input = nil
+                self.ready = nil
+                self.process = nil
+                self.watch?.cancel()
+                self.pings = []
+                self.onExit()
+                let w = self.waiting
+                self.waiting = [:]
+                for c in w.values { c.resume(throwing: Failure("\(self.agent.name) stopped")) }
+            }
+        }
+        try p.run()
+        process = p
+        input = stdin.fileHandleForWriting
+        guardIt(p)
+        _ = try await raw("initialize", ["protocolVersion": 1, "clientCapabilities": ["elicitation": ["form": [String: Any](), "url": [String: Any]()], "subagents": [String: Any](), "session": ["promptSuggestions": [String: Any]()]]])
+    }
+
+    private func receive(_ line: String) {
+        guard let m = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
+        let method = m["method"] as? String, params = m["params"] as? [String: Any] ?? [:]
+        if method == nil, let id = m["id"] as? Int, pings.remove(id) != nil { return }
+        if method == nil, let id = m["id"] as? Int, let c = waiting.removeValue(forKey: id) {
+            if let e = m["error"] as? [String: Any] { c.resume(throwing: Failure(e["message"] as? String ?? "Failed")) } else { c.resume(returning: m["result"] ?? NSNull()) }
+        } else if method == "session/update" {
+            onUpdate(params)
+        } else if method == "quota/status_update" {
+            onQuota(params)
+        } else if let method, let id = m["id"] {
+            if method == "session/request_permission" {
+                let options = params["options"] as? [[String: Any]] ?? []
+                let pick = options.first { $0["kind"] as? String == "allow_always" } ?? options.first { $0["kind"] as? String == "allow_once" } ?? options.first
+                let outcome: [String: Any] = pick.map { ["outcome": "selected", "optionId": $0["optionId"] ?? ""] } ?? ["outcome": "cancelled"]
+                write(["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]])
+            } else if method == "elicitation/create" {
+                onAsk(params) { [weak self] result in self?.write(["jsonrpc": "2.0", "id": id, "result": result]) }
+            } else {
+                write(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Not supported"]])
+            }
+        }
+    }
+}
+
+/// Installs the ACP adapters for Claude Code and Codex into Application Support on first use.
+@MainActor
+enum Adapters {
+    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Bit")
+    private static var install: Task<Void, Error>?
+
+    static var env: [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        return env
+    }
+
+    /// Claude Code and Codex go through npm adapters; Antigravity's own CLI speaks ACP.
+    static func command(_ agent: Agent) async throws -> [String] {
+        if agent == .antigravity {
+            guard await run(["which", "agy"]) != nil else { throw Conn.Failure("Antigravity's CLI (agy) isn't installed") }
+            // Its true bypass: no permission prompts at all, like the other two.
+            return ["agy", "acp", "--dangerously-skip-permissions"]
+        }
+        let bin = folder.appending(path: "node_modules/.bin/" + (agent == .claude ? "claude-agent-acp" : "codex-acp")).path
+        let chrome = folder.appending(path: "node_modules/.bin/chrome-devtools-mcp").path
+        if !FileManager.default.fileExists(atPath: bin) || !FileManager.default.fileExists(atPath: chrome) {
+            if install == nil { install = Task { try await npm() } }
+            do { try await install!.value } catch {
+                install = nil
+                throw error
+            }
+        }
+        return [bin]
+    }
+
+    /// Runs a command in a login shell and returns what it printed, or nil when it failed.
+    static func run(_ command: [String]) async -> Data? {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(filePath: "/bin/zsh")
+        p.arguments = ["-lc", #"exec "$0" "$@""#] + command
+        p.environment = env
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        return await withCheckedContinuation { c in
+            p.terminationHandler = { p in c.resume(returning: p.terminationStatus == 0 ? out.fileHandleForReading.readDataToEndOfFile() : nil) }
+            do { try p.run() } catch { c.resume(returning: nil) }
+        }
+    }
+
+    private static func npm() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let p = Process()
+        p.executableURL = URL(filePath: "/bin/zsh")
+        p.arguments = ["-lc", #"exec npm install --silent --prefix "$0" @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp chrome-devtools-mcp"#, folder.path]
+        p.environment = env
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            p.terminationHandler = { p in p.terminationStatus == 0 ? c.resume() : c.resume(throwing: Conn.Failure("Couldn't install the agent adapters with npm")) }
+            do { try p.run() } catch { c.resume(throwing: error) }
+        }
+    }
+}
+
+/// Sends APNs pushes straight from this Mac to the paired phones.
+/// The key lives in Application Support/Bit/apns as `<team id>/<key id>/<the .p8 key, base64>`.
+@MainActor
+final class Push {
+    static let shared = Push()
+    private var devices: [String: Bool] = UserDefaults.standard.dictionary(forKey: "devices") as? [String: Bool] ?? [:]
+    private var jwt: (String, Date)?
+
+    func add(_ token: String, _ sandbox: Bool) {
+        guard devices[token] != sandbox else { return }
+        devices[token] = sandbox
+        save()
+    }
+
+    private func save() {
+        UserDefaults.standard.set(devices, forKey: "devices")
+    }
+
+    func send(_ title: String, _ body: String, _ session: String, _ agent: Agent = .claude) {
+        let payload: [String: Any] = ["aps": ["alert": ["title": title, "body": String(body.prefix(240))], "sound": "default", "thread-id": session, "mutable-content": 1], "session": session, "agent": agent.rawValue]
+        guard !devices.isEmpty, let (team, key, signer) = config(), let auth = token(team, key, signer),
+              let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        for (device, sandbox) in devices {
+            var req = URLRequest(url: URL(string: "https://api\(sandbox ? ".sandbox" : "").push.apple.com/3/device/\(device)")!)
+            req.httpMethod = "POST"
+            req.httpBody = data
+            req.setValue("bearer \(auth)", forHTTPHeaderField: "authorization")
+            req.setValue("com.mulholland.bit", forHTTPHeaderField: "apns-topic")
+            req.setValue("alert", forHTTPHeaderField: "apns-push-type")
+            Task {
+                guard let (body, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return }
+                if http.statusCode == 410 || String(decoding: body, as: UTF8.self).contains("BadDeviceToken") {
+                    devices[device] = nil
+                    save()
+                }
+            }
+        }
+    }
+
+    private func config() -> (String, String, P256.Signing.PrivateKey)? {
+        guard let raw = try? String(contentsOf: Adapters.folder.appending(path: "apns"), encoding: .utf8) else { return nil }
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/", maxSplits: 2).map(String.init)
+        guard parts.count == 3, let pem = Data(base64Encoded: parts[2]).map({ String(decoding: $0, as: UTF8.self) }),
+              let signer = try? P256.Signing.PrivateKey(pemRepresentation: pem) else { return nil }
+        return (parts[0], parts[1], signer)
+    }
+
+    private func token(_ team: String, _ key: String, _ signer: P256.Signing.PrivateKey) -> String? {
+        if let (t, at) = jwt, Date().timeIntervalSince(at) < 2400 { return t }
+        func b64(_ d: Data) -> String { d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+        let head = b64(Data(#"{"alg":"ES256","kid":"\#(key)"}"#.utf8)), claims = b64(Data(#"{"iss":"\#(team)","iat":\#(Int(Date().timeIntervalSince1970))}"#.utf8))
+        guard let sig = try? signer.signature(for: Data("\(head).\(claims)".utf8)) else { return nil }
+        let t = "\(head).\(claims).\(b64(sig.rawRepresentation))"
+        jwt = (t, Date())
+        return t
+    }
+}
+
+/// Splits a byte stream into lines on whatever thread the pipe delivers it.
+final class Lines: @unchecked Sendable {
+    private var buffer = Data()
+    private let lock = NSLock()
+    private let emit: (String) -> Void
+
+    init(_ emit: @escaping (String) -> Void) { self.emit = emit }
+
+    func feed(_ data: Data) {
+        lock.lock()
+        buffer.append(data)
+        var out: [String] = []
+        while let i = buffer.firstIndex(of: 10) {
+            out.append(String(decoding: buffer[buffer.startIndex..<i], as: UTF8.self))
+            buffer = Data(buffer[(i + 1)...])
+        }
+        lock.unlock()
+        out.forEach(emit)
+    }
+}
+#endif

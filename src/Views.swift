@@ -1,0 +1,1793 @@
+import SwiftUI
+#if os(iOS)
+import VisionKit
+#else
+import CoreImage.CIFilterBuiltins
+#endif
+
+extension Agent {
+    var icon: String { rawValue }
+}
+
+struct Root: View {
+    @State private var store = Store.shared
+    @State private var usage = false
+    #if os(iOS)
+    @State private var path: [String] = []
+    @State private var scanning = false
+    @State private var creating = false
+    #else
+    @State var pick: String?
+    @State private var code = false
+    @State private var creating = false
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        if store.paired {
+            NavigationStack(path: $path) {
+                Sessions { path.append($0) }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: String.self) { id in
+                        Chat(pick: id) { path = [$0] }
+                    }
+                    .safeAreaBar(edge: .bottom) { bar }
+            }
+            .tint(Color.ink)
+            .onChange(of: store.target) { if let t = store.target { path = [t]; store.target = nil } }
+            .sheet(isPresented: $usage) { UsageSheet() }
+            .sheet(isPresented: $creating) { NewSheet { path = [$0] } }
+            .sheet(isPresented: $scanning) {
+                NavigationStack {
+                    Pair { scanning = false }
+                        .navigationTitle("Pair")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } } }
+                }
+            }
+        } else {
+            Pair {}
+        }
+        #else
+        HStack(spacing: 0) {
+            Side(pick: $pick, delete: delete)
+                .overlay(alignment: .topTrailing) { actions }
+                .frame(width: 300)
+            VStack(spacing: 0) {
+                ZStack {
+                    if let pick {
+                        Chat(pick: pick) { self.pick = $0 }.id(pick)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(Color.surface)
+        }
+        .ignoresSafeArea(edges: .top)
+        .onDeleteCommand { if let pick, !pick.hasPrefix("new") { delete(pick) } }
+        .sheet(isPresented: $usage) { UsageSheet() }
+        .sheet(isPresented: $code) { Code { code = false } }
+        .sheet(isPresented: $creating) { NewSheet { pick = $0 } }
+        #endif
+    }
+}
+
+
+#if os(macOS)
+extension Root {
+    /// The app's actions, at the top of the sidebar across from the window buttons.
+    var actions: some View {
+        HStack(spacing: 2) {
+            Icon(name: Talk.shared.state == nil ? "phone" : "phone.down.fill", help: Talk.shared.state == nil ? "Call Bit" : "Hang up") { Talk.shared.call() }
+            Icon(name: "square.and.pencil", help: "New session") { creating = true }.keyboardShortcut("n")
+            Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage = true }
+            Icon(name: "qrcode", help: "Pair iPhone") { code = true }
+        }
+        .padding(.trailing, Space.l + 4)
+        .frame(height: 52)
+    }
+}
+
+/// One plain icon button; every icon button on the Mac is this one.
+struct Icon: View {
+    let name: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(hover ? Color.ink : Color.muted)
+                .frame(width: 30, height: 30)
+                .background(hover ? Color.fill : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+/// The Mac sidebar: the iPhone's grouped sections, as rounded cards per folder.
+struct Side: View {
+    @Binding var pick: String?
+    let delete: (String) -> Void
+    private var store: Store { .shared }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.m) {
+                if store.metas.isEmpty {
+                    Text("No sessions").foregroundStyle(Color.faint).frame(maxWidth: .infinity).padding(.top, 40)
+                }
+                ForEach(groups(store), id: \.dir) { g in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(folder(g.dir))
+                            Spacer()
+                            Icon(name: "plus", help: "New session in \(folder(g.dir))") {
+                                pick = "new:\(UserDefaults.standard.string(forKey: "agent") ?? "claude"):" + g.dir
+                            }
+                        }
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(Color.faint)
+                        .padding(.leading, Space.s)
+                        .frame(height: 24)
+                        VStack(spacing: 2) {
+                            ForEach(g.metas) { m in
+                                Item(meta: m, on: pick == m.id, delete: { delete(m.id) }) { pick = m.id }
+                            }
+                        }
+
+                    }
+                }
+            }
+            .padding(.horizontal, Space.m)
+            .padding(.top, Space.xs)
+            .padding(.bottom, Space.l)
+        }
+        .scrollIndicators(.never)
+        .safeAreaInset(edge: .top, spacing: 0) { Color.side.frame(height: 58) }
+        .background(Color.side.ignoresSafeArea())
+    }
+
+    struct Item: View {
+        let meta: Meta
+        let on: Bool
+        let delete: () -> Void
+        let tap: () -> Void
+        @State private var hover = false
+        @State private var editing = false
+        @State private var text = ""
+        @FocusState private var field: Bool
+
+        var body: some View {
+            Button(action: tap) {
+                SwiftUI.Group {
+                    if editing {
+                        // Double-click to rename in place: Return keeps it, Escape or clicking away drops it.
+                        HStack(spacing: Space.m) {
+                            Badge(agent: meta.agent, height: 17)
+                            TextField("", text: $text)
+                                .textFieldStyle(.plain)
+                                .focused($field)
+                                .onSubmit {
+                                    Store.shared.send(.rename(id: meta.id, title: text))
+                                    editing = false
+                                }
+                                .onExitCommand { editing = false }
+                                .onChange(of: field) { if !field { editing = false } }
+                        }
+                    } else {
+                        Line(meta: meta)
+                    }
+                }
+                    .padding(.trailing, hover && !editing ? 26 : 0)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.ink)
+                    .padding(.horizontal, 8)
+                    .frame(height: 34)
+                    .background(on ? Color.primary.opacity(0.13) : hover ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay {
+                        if on {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.3), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        }
+                    }
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { rename() })
+            .contextMenu {
+                Button("Rename") { rename() }
+                Button("Delete", role: .destructive, action: delete)
+            }
+            .overlay(alignment: .trailing) {
+                if hover && !editing {
+                    Button(action: delete) {
+                        Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(Color.muted)
+                            .frame(width: 26, height: 26).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Delete")
+                    .padding(.trailing, 4)
+                }
+            }
+            .onHover { hover = $0 }
+        }
+
+        private func rename() {
+            text = meta.title
+            editing = true
+            Task { @MainActor in field = true }
+        }
+    }
+}
+#endif
+
+#if os(iOS)
+extension Root {
+    /// Floating glass controls at the bottom of the list, Rex style.
+    @ViewBuilder var bar: some View {
+        GlassEffectContainer(spacing: Space.m) {
+            HStack(spacing: Space.m) {
+                circle("qrcode.viewfinder") { scanning = true }
+                Spacer()
+                // One glass capsule for the actions, like the system's grouped toolbar buttons.
+                HStack(spacing: 0) {
+                    pill(Talk.shared.state == nil ? "phone" : "phone.down.fill", Talk.shared.state == nil ? Color.ink : Color.danger) { Dial.shared.call() }
+                    pill("gauge.with.dots.needle.33percent") { usage = true }
+                    pill("plus") { creating = true }
+                }
+                .padding(.horizontal, 4)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            .padding(.horizontal, Space.margin)
+            .padding(.bottom, Space.xs)
+        }
+    }
+
+    private func pill(_ icon: String, _ color: Color = Color.ink, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { glyph(icon, color, 18).frame(width: 48, height: 48).contentShape(.rect) }
+            .buttonStyle(.plain)
+    }
+
+    private func circle(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { glyph(icon, Color.ink, 18).frame(width: 48, height: 48) }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+    }
+}
+#endif
+
+#if os(macOS)
+extension Root {
+    func delete(_ id: String) {
+        if pick == id { pick = nil }
+        store.send(.delete(id: id))
+    }
+}
+#endif
+
+// MARK: New
+
+/// Where a new session starts: the agent, then a folder.
+struct NewSheet: View {
+    let start: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("agent") private var agent = Agent.claude
+    @State private var query = ""
+    private var store: Store { .shared }
+
+    private var dirs: [String] {
+        query.isEmpty ? store.dirs : store.dirs.filter { folder($0).localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(spacing: Space.s) {
+                ForEach(Agent.allCases) { a in
+                    Button { agent = a } label: {
+                        HStack(spacing: Space.s) {
+                            Badge(agent: a, height: 16)
+                            Text(a.name).font(.system(size: 13, weight: .medium))
+                        }
+                        .foregroundStyle(agent == a ? Color.ink : Color.muted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(agent == a ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(store.dirs, id: \.self) { d in Pick(dir: d) { dismiss(); start("new:\(agent.rawValue):\(d)") } }
+                }
+            }
+            .scrollIndicators(.never)
+            HStack {
+                Spacer()
+                // Escape works too, wherever the focus is.
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).controlSize(.large)
+            }
+        }
+        .padding(Space.m)
+        .frame(width: 380, height: 480)
+        .background(Color.surface)
+        .onExitCommand { dismiss() }
+        #else
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: Space.m) {
+                        ForEach(Agent.allCases) { a in
+                            Button { agent = a } label: {
+                                VStack(spacing: Space.s) {
+                                    Badge(agent: a, height: 34)
+                                    Text(a.name).font(.subheadline.weight(.medium)).foregroundStyle(agent == a ? Color.ink : Color.faint)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, Space.m)
+                                .background(agent == a ? Color.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(agent == a ? Color.brand : .clear, lineWidth: 2))
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: Space.s, leading: Space.s, bottom: Space.s, trailing: Space.s))
+                }
+                Section("Folder") {
+                    ForEach(dirs, id: \.self) { d in
+                        Button {
+                            dismiss()
+                            start("new:\(agent.rawValue):\(d)")
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(folder(d)).foregroundStyle(Color.ink)
+                                    Text((d as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~")).font(.caption).foregroundStyle(Color.faint)
+                                }
+                            } icon: {
+                                Image(systemName: "folder").foregroundStyle(Color.brand)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Folders")
+            .navigationTitle("New session")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        #endif
+    }
+
+    #if os(macOS)
+    struct Pick: View {
+        let dir: String
+        let tap: () -> Void
+        @State private var hover = false
+
+        var body: some View {
+            Button(action: tap) {
+                HStack(spacing: Space.m) {
+                    Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(Color.muted).frame(width: 18)
+                    Text(folder(dir)).font(.system(size: 13)).foregroundStyle(Color.ink)
+                    Text((dir as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.system(size: 12)).foregroundStyle(Color.faint).lineLimit(1).truncationMode(.head)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Space.s)
+                .frame(height: 32)
+                .background(hover ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+        }
+    }
+    #endif
+}
+
+// MARK: Usage
+
+struct UsageSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private var store: Store { .shared }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.margin) {
+                    ForEach(Agent.allCases) { a in
+                        let meters = store.usage.filter { $0.agent == a }
+                        VStack(alignment: .leading, spacing: Space.m) {
+                            HStack(spacing: Space.m) {
+                                Badge(agent: a, height: 28)
+                                Text(a.name).font(Fonts.title)
+                            }
+                            if meters.isEmpty {
+                                Text("No usage reported yet").font(Fonts.small).foregroundStyle(Color.faint)
+                            }
+                            ForEach(meters) { Meter(usage: $0) }
+                        }
+                        .padding(Space.l)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.raised, in: RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                    }
+                }
+                .padding(Space.l)
+            }
+            .background(Color.surface.ignoresSafeArea())
+            .navigationTitle("Usage")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .onAppear { store.send(.hello) }
+        #if os(macOS)
+        .frame(width: 420, height: 440)
+        #else
+        .presentationDetents([.medium, .large])
+        #endif
+    }
+}
+
+struct Meter: View {
+    let usage: Usage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(usage.label).font(Fonts.body.weight(.medium))
+                Spacer()
+                if let p = usage.percent { Text("\(Int(p.rounded()))%").font(Fonts.body.monospacedDigit()).foregroundStyle(Color.muted) }
+            }
+            if let p = usage.percent {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.fill)
+                        Capsule().fill(p >= 90 ? Color.danger : Color.brand).frame(width: max(6, g.size.width * min(1, p / 100)))
+                    }
+                }
+                .frame(height: 6)
+            }
+            let detail = [usage.note, usage.resets.map { "Resets \(when($0))" }].compactMap { $0 }.joined(separator: " · ")
+            if !detail.isEmpty { Text(detail).font(Fonts.small).foregroundStyle(Color.faint) }
+        }
+    }
+
+    private func when(_ d: Date) -> String {
+        d.formatted(.relative(presentation: .named))
+    }
+}
+
+// MARK: Subagents
+
+/// A session's running subagents; finished ones never show.
+@MainActor func runningSubs(_ meta: Meta?) -> [Sub] { (meta?.subagents ?? []).filter { !$0.done } }
+
+/// The chat's top-right control: how many subagents are running, turning while they work.
+struct SubsButton: View {
+    let list: [Sub]
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Lava(size: 16)
+            Text("\(list.count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                .contentTransition(.numericText())
+        }
+        .foregroundStyle(list.contains { $0.waiting == true } ? Color.brand : Color.ink)
+        .animation(.snappy, value: list.count)
+    }
+}
+
+#if os(iOS)
+/// A session's running subagents, like the session list.
+struct SubsSheet: View {
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+    private var store: Store { .shared }
+    private var list: [Sub] { runningSubs(store.metas.first { $0.id == id }) }
+
+    var body: some View {
+        NavigationStack {
+            List { Section { ForEach(list) { SubLine(sub: $0) } } }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(.compact)
+                .animation(.snappy, value: list)
+                .navigationTitle("Subagents")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color.surface)
+        .onChange(of: list.isEmpty) { if list.isEmpty { dismiss() } }
+    }
+}
+
+#else
+/// The Mac's control at the chat's top right: a glass capsule that opens a popover listing the running subagents.
+struct SubsFloat: View {
+    let meta: Meta?
+    @State private var open = false
+
+    var body: some View {
+        let list = runningSubs(meta)
+        if !list.isEmpty {
+            Button { open.toggle() } label: {
+                SubsButton(list: list).padding(.horizontal, 14).frame(height: 36).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Subagents")
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .transition(.scale.combined(with: .opacity))
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(list) { SubLine(sub: $0).padding(.horizontal, Space.xs) }
+                    }
+                    .padding(Space.m)
+                }
+                .frame(width: 360)
+                .frame(maxHeight: 420)
+                .fixedSize(horizontal: false, vertical: true)
+                .animation(.snappy, value: list)
+            }
+        }
+    }
+}
+#endif
+
+/// One subagent: a turning mark while it works, what it's on, and how long it's been at it.
+struct SubLine: View {
+    let sub: Sub
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            SwiftUI.Group {
+                if sub.waiting == true {
+                    Image(systemName: "questionmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.brand)
+                } else if !sub.done {
+                    Lava(size: 20)
+                } else if sub.end != nil {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.faint)
+                } else {
+                    Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.faint)
+                }
+            }
+            .frame(width: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(sub.name).lineLimit(2).foregroundStyle(sub.done ? Color.muted : Color.ink)
+                if let line = detail {
+                    Text(line).font(.system(size: 13)).foregroundStyle(Color.faint).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: Space.s)
+            if let started = sub.started {
+                TimelineView(.periodic(from: .now, by: 1)) { t in
+                    Text(Thinking.span((sub.ended ?? t.date).timeIntervalSince(started)))
+                        .font(.system(size: 13)).monospacedDigit().foregroundStyle(Color.faint)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var detail: String? {
+        if sub.waiting == true { return "Waiting for you" }
+        if !sub.done, let a = sub.activity { return a }
+        if let end = sub.end { return end.capitalized }
+        return sub.about
+    }
+}
+
+// MARK: Sessions
+
+#if os(iOS)
+struct Sessions: View {
+    let open: (String) -> Void
+    private var store: Store { .shared }
+
+    var body: some View {
+        List {
+            if store.metas.isEmpty || !store.online {
+                Section {
+                    Label(store.online ? "No sessions yet" : "Mac offline", systemImage: store.online ? "bubble.left" : "laptopcomputer.slash")
+                        .foregroundStyle(Color.faint)
+                }
+            }
+            ForEach(groups, id: \.dir) { g in
+                Group(dir: g.dir, metas: g.metas, open: open)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 44)
+        .environment(\.defaultMinListHeaderHeight, 0)
+        .contentMargins(.bottom, 90, for: .scrollContent)
+        .refreshable { store.send(.hello) }
+    }
+
+    private var groups: [(dir: String, metas: [Meta])] { Bit.groups(store) }
+}
+#endif
+
+/// Sessions by project folder, the most recently used folder first.
+@MainActor func groups(_ store: Store) -> [(dir: String, metas: [Meta])] {
+    var order: [String] = [], by: [String: [Meta]] = [:]
+    for m in store.metas {
+        if by[m.dir] == nil { order.append(m.dir) }
+        by[m.dir, default: []].append(m)
+    }
+    return order.map { ($0, by[$0]!) }
+}
+
+#if os(iOS)
+/// One project folder as a native section: its name, a + for a new session there, and a chevron to fold it.
+/// A short swipe to the right, set off as soon as it's gone far enough. It only starts on a rightward, mostly
+/// horizontal drag, so scrolling and the left swipe to delete work as before, and it runs alongside the row's own swipe.
+struct RightSwipe: UIGestureRecognizerRepresentable {
+    let action: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var fired = false
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return v.x > 0 && abs(v.x) > abs(v.y) * 1.5
+        }
+        /// Alongside the list's own swipe, so the row still slides open with its button.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let g = UIPanGestureRecognizer()
+        g.delegate = context.coordinator
+        return g
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
+        switch g.state {
+        case .began: context.coordinator.fired = false
+        case .changed:
+            guard !context.coordinator.fired, g.translation(in: g.view).x > 40 else { return }
+            context.coordinator.fired = true
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        default: break
+        }
+    }
+}
+
+struct Group: View {
+    let dir: String
+    let metas: [Meta]
+    let open: (String) -> Void
+    @State private var renaming: Meta?
+    @State private var newTitle = ""
+
+    var body: some View {
+        Section {
+            ForEach(metas) { m in
+                NavigationLink(value: m.id) { Line(meta: m) }
+                    .listRowInsets(EdgeInsets(top: 12, leading: Space.l, bottom: 12, trailing: Space.l))
+                    .swipeActions { Button("Delete", systemImage: "trash", role: .destructive) { Store.shared.send(.delete(id: m.id)) }.tint(.red) }
+                    // The usual swipe and button, but any swipe to the right renames at once; no need to tap it.
+                    .swipeActions(edge: .leading) {
+                        Button("Rename", systemImage: "pencil") { newTitle = m.title; renaming = m }.tint(.blue)
+                    }
+                    .gesture(RightSwipe { newTitle = m.title; renaming = m })
+            }
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { m in
+                TextField("Title", text: $newTitle)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") { Store.shared.send(.rename(id: m.id, title: newTitle)) }
+            }
+        } header: {
+            HStack(spacing: Space.l) {
+                Text(folder(dir))
+                Spacer()
+                Button { open("new:\(UserDefaults.standard.string(forKey: "agent") ?? "claude"):" + dir) } label: { Image(systemName: "plus").font(.system(size: 15, weight: .semibold)) }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.faint)
+            .textCase(nil)
+            .padding(.top, Space.s)
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+#endif
+
+/// An agent's app icon, square.
+struct Badge: View {
+    let agent: Agent
+    let height: CGFloat
+
+    var body: some View {
+        Image(agent.icon).resizable().scaledToFit().frame(width: height * 1.25, height: height * 1.25)
+    }
+}
+
+struct Line: View {
+    let meta: Meta
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Badge(agent: meta.agent, height: compact ? 24 : 17)
+                .overlay(alignment: .topTrailing) {
+                    if !meta.busy, meta.ask == nil, Store.shared.unread(meta) {
+                        let d: CGFloat = compact ? 12 : 9
+                        Circle().fill(Color.blue).frame(width: d, height: d)
+                            .overlay(Circle().strokeBorder(Color.surface, lineWidth: compact ? 2 : 1.5))
+                            .offset(x: d / 3, y: -d / 3)
+                    }
+                }
+            Text(meta.title).lineLimit(1)
+            Spacer(minLength: Space.s)
+            if meta.ask != nil {
+                Image(systemName: "questionmark").font(.system(size: compact ? 15 : 13, weight: .semibold)).foregroundStyle(Color.brand)
+            } else if meta.busy {
+                Lava(size: compact ? 20 : 17)
+            }
+        }
+    }
+}
+
+func folder(_ path: String) -> String { (path as NSString).lastPathComponent }
+
+// MARK: Chat
+
+struct Chat: View {
+    let id: String?
+    var folder: String?
+    var start: Agent?
+    let opened: (String) -> Void
+
+    /// A session id, or `new:<agent>:<folder>` for one that starts with the first message.
+    init(pick: String, opened: @escaping (String) -> Void) {
+        self.opened = opened
+        if pick.hasPrefix("new:") {
+            let parts = pick.dropFirst(4).split(separator: ":", maxSplits: 1).map(String.init)
+            id = nil
+            start = Agent(rawValue: parts.first ?? "")
+            folder = parts.count > 1 ? parts[1] : nil
+        } else {
+            id = pick
+        }
+    }
+    @State private var draft = ""
+    @State private var files: [File] = []
+    @State private var agent = Agent.claude
+    @State private var dir = ""
+    @State private var viewing: File?
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var far = false
+    @State private var subs = false
+    #if os(iOS)
+    @State private var web: Web?
+    #endif
+    @State private var renaming = false
+    @State private var newTitle = ""
+    private var store: Store { .shared }
+
+    private var meta: Meta? { store.metas.first { $0.id == id } }
+    private var items: [Item] { (id.flatMap { store.items[$0] } ?? []).filter { $0.kind != .tool } }
+    private var running: Bool { meta?.running ?? false }
+    private var title: String { meta?.title ?? "New session" }
+    private var subtitle: String { Bit.folder(meta?.dir ?? dir) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.l) {
+                let last = running ? items.last?.id : nil
+                ForEach(items) { item in Bubble(item: item, live: item.id == last) { viewing = $0 }.equatable() }
+                ForEach(Array((meta?.queued ?? []).enumerated()), id: \.offset) { i, q in
+                    Button {
+                        guard let id else { return }
+                        store.send(.unqueue(id: id, index: i))
+                        draft = draft.isEmpty ? q : q + "\n" + draft
+                    } label: {
+                    Text(q)
+                        .lineLimit(3)
+                        .padding(.horizontal, Space.m)
+                        .padding(.vertical, Space.s)
+                        .foregroundStyle(Color.faint)
+                        .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(Color.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.bottom, Space.s)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(Press())
+                }
+                if meta?.ask == nil, running {
+                    Thinking(started: meta?.started, activity: meta?.activity)
+                }
+            }
+            .column()
+            .padding(.vertical, Space.l)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(far ? .top : .bottom, for: .sizeChanges)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 120 } action: { _, new in
+            withAnimation(.snappy) { far = new }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .font(Fonts.body)
+        .background(Color.surface.ignoresSafeArea())
+        .overlay(alignment: .bottomTrailing) {
+            if far {
+                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: compact ? 16 : 13, weight: .semibold))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: compact ? 48 : 34, height: compact ? 48 : 34)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                #if os(iOS)
+                .glassEffect(.regular.interactive(), in: .circle)
+                #else
+                .background(.ultraThinMaterial, in: .circle)
+                .background(Color.primary.opacity(0.05), in: .circle)
+                .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.3), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                #endif
+                .padding(.trailing, Space.l)
+                .padding(.bottom, Space.s)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if id == nil {
+                Badge(agent: agent, height: 56)
+            }
+        }
+        #if os(macOS)
+        .overlay(alignment: .topTrailing) {
+            SubsFloat(meta: meta).padding(Space.m)
+        }
+        .animation(.snappy, value: runningSubs(meta).count)
+        #endif
+        #if os(iOS)
+        .safeAreaBar(edge: .bottom, spacing: 0) { bottom }
+        #else
+        // A solid band on the Mac, so nothing scrolls into view beside or below the composer.
+        // It starts below the composer's rounded top corners, and no fade, so the chat runs right up to its curved edge.
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottom.background(alignment: .bottom) { Color.surface.padding(.top, Space.s + Radius.large) } }
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        #endif
+        #if os(iOS)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // On the left, right after the back button.
+            ToolbarItem(placement: .topBarLeading) {
+                Button { if id != nil { newTitle = title; renaming = true } } label: {
+                HStack(spacing: Space.s) {
+                    Badge(agent: meta?.agent ?? agent, height: 28)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(subtitle).font(.caption).foregroundStyle(Color.faint).lineLimit(1)
+                    }
+                }
+                .foregroundStyle(Color.ink)
+                // Capped so the bar never runs out of room and folds the title into a "…" menu.
+                .frame(maxWidth: runningSubs(meta).isEmpty ? 270 : 200, alignment: .leading)
+                .fixedSize()
+                }
+                .buttonStyle(.plain)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            // Only while subagents run.
+            if !runningSubs(meta).isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { subs = true } label: { SubsButton(list: runningSubs(meta)) }
+                        .accessibilityLabel("Subagents")
+                }
+            }
+        }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .sheet(isPresented: $subs) { if let id { SubsSheet(id: id) } }
+        .alert("Rename", isPresented: $renaming) {
+            TextField("Title", text: $newTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { if let id { store.send(.rename(id: id, title: newTitle)) } }
+        }
+        #endif
+        .dropDestination(for: URL.self) { urls, _ in
+            File.load(urls, { f in withAnimation(.snappy) { files.append(f) } }, { _ in })
+            return !urls.isEmpty
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $viewing) { f in Viewer(file: f) { viewing = nil } }
+        #else
+        .sheet(item: $viewing) { f in Viewer(file: f) { viewing = nil } }
+        #endif
+        #if os(iOS)
+        // Links open in a browser sheet over the chat; on the Mac they go to the default browser as usual.
+        .environment(\.openURL, OpenURLAction { url in
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
+            web = Web(url: url)
+            return .handled
+        })
+        .sheet(item: $web) { Browser(url: $0.url).ignoresSafeArea() }
+        #endif
+        .onChange(of: meta?.updated) { if let id { store.read(id) } }
+        .onChange(of: draft) { store.drafts[key] = draft.isEmpty ? nil : draft }
+        .onChange(of: files) { store.keep(files, key) }
+        .onChange(of: items.first?.id) { settle() }
+        .onChange(of: items.last?.id) { if items.last?.kind == .user { follow() } }
+        .onDisappear {
+            if let id {
+                store.read(id)
+                if store.showing == id { store.showing = nil }
+            }
+        }
+        .onAppear {
+            settle()
+            draft = store.drafts[key] ?? ""
+            files = store.attachments(key)
+            if let id {
+                store.open(id)
+                store.read(id)
+            }
+            if dir.isEmpty { dir = folder ?? store.dirs.first ?? "" }
+            if let start { agent = start }
+        }
+    }
+
+    private var bottom: some View {
+        VStack(spacing: 0) {
+            if let id, let ask = meta?.ask {
+                AskCard(session: id, ask: ask).id(ask.id)
+            } else {
+            Composer(draft: $draft, files: $files, running: running, ready: ready, send: send, stop: stop, steer: (meta?.queued.isEmpty == false && meta?.agent != .antigravity) ? { if let id { store.send(.steer(id: id)) } } : nil, commands: store.commands[meta?.agent ?? agent] ?? [], suggestion: meta?.suggestion) {
+                if let settings = meta?.settings ?? (id == nil ? store.defaults[agent] : nil) {
+                    Models(settings: settings) { store.send(.config(id: id, agent: meta?.agent ?? agent, setting: $0, value: $1)) }
+                }
+                if let c = meta?.context {
+                    Text("\(Int(c))%")
+                        .font(.system(size: compact ? 14 : 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(c >= 80 ? Color.danger : Color.faint)
+                        .padding(.horizontal, 4)
+                        .frame(height: compact ? 36 : 28)
+                        .help("Context used")
+                }
+            }
+            }
+        }
+        .animation(.snappy, value: meta?.ask)
+    }
+
+    private var key: String { id ?? "new" }
+
+    private var ready: Bool {
+        store.online && (!files.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (id != nil || !dir.isEmpty)
+    }
+
+    private func stop() { if let id { store.send(.stop(id: id)) } }
+
+    /// Opening a chat lands on its newest message. Lazy rows only learn their real heights as they lay out,
+    /// so one jump falls short; keep pinning to the bottom while the first screenful settles.
+    private func settle() {
+        far = false
+        Task { @MainActor in
+            for _ in 0..<12 {
+                position.scrollTo(edge: .bottom)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            far = false
+        }
+    }
+
+    private func follow() {
+        far = false
+        withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+    }
+
+    private func send() {
+        guard ready else { return }
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines), f = files
+        draft = ""
+        files = []
+        // The text field can commit an autocorrection or the last keystroke just after this; clear again once it has.
+        Task { @MainActor in
+            draft = ""
+            store.drafts[key] = nil
+            store.keep([], key)
+        }
+        follow()
+        if let id {
+            store.send(.send(id: id, text: t, files: f))
+        } else {
+            let new = UUID().uuidString
+            store.send(.create(id: new, agent: agent, dir: dir, text: t, files: f))
+            opened(new)
+        }
+    }
+}
+
+/// The model, effort and speed, picked from a menu under one short label.
+struct Models: View {
+    let settings: [Setting]
+    let pick: (String, String) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(settings) { s in
+                Picker(selection: Binding(get: { s.value }, set: { pick(s.id, $0) })) {
+                    ForEach(s.choices, id: \.value) { Text($0.name).tag($0.value) }
+                } label: {
+                    Text(s.name)
+                    Text(s.current)
+                }
+                .pickerStyle(.menu)
+            }
+        } label: {
+            (Text(label).foregroundStyle(Color.ink) + Text(effort.map { " " + $0 } ?? "").foregroundStyle(Color.faint))
+                .font(.system(size: compact ? 15 : 13))
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .frame(height: compact ? 36 : 28)
+                .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Model")
+    }
+
+    private var label: String {
+        var parts: [String] = []
+        if let m = settings.first(where: { $0.kind == "model" }) { parts.append(m.current) }
+        if let f = settings.first(where: { $0.kind == "speed" }), f.value != "off" { parts.append("Fast") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// How hard it thinks, in grey after the model, like "High".
+    private var effort: String? {
+        settings.first { $0.kind == "thought_level" }.map(\.current)
+    }
+}
+
+/// One message. Equal bubbles skip redrawing, so a streaming reply redraws only itself.
+struct Bubble: View, Equatable {
+    let item: Item
+    var live = false
+    let view: (File) -> Void
+
+    static func == (a: Bubble, b: Bubble) -> Bool { a.item == b.item && a.live == b.live }
+
+    var body: some View {
+        switch item.kind {
+        case .user:
+            VStack(alignment: .trailing, spacing: Space.s) {
+                if let files = item.files { attachments(files, .trailing) }
+                if !item.text.isEmpty {
+                    Text(Markdown.linked(AttributedString(item.text)))
+                        .tint(Color.brand)
+                        .selectable()
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+            }
+            .padding(.leading, 48)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .copyable(item.text)
+        case .text:
+            VStack(alignment: .leading, spacing: Space.s) {
+                if let files = item.files { attachments(files, .leading) }
+                if !item.text.isEmpty { Reveal(text: item.text, live: live) }
+            }
+            .copyable(item.text)
+        case .tool:
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Circle().fill(Color.line).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                Text(item.text).font(Fonts.mono).foregroundStyle(Color.faint).lineLimit(2)
+            }
+            .padding(.vertical, -Space.s + 1)
+        case .error:
+            Text(item.text).font(Fonts.small).foregroundStyle(Color.danger).selectable()
+        }
+    }
+
+    /// Images as a row of small square thumbnails (tap to open), other files as chips under them.
+    private func attachments(_ files: [File], _ edge: HorizontalAlignment) -> some View {
+        let side: CGFloat = item.kind == .user ? (compact ? 72 : 84) : 280
+        let images = files.filter(\.shown), others = files.filter { !$0.shown }
+        return VStack(alignment: edge, spacing: Space.s) {
+            if item.kind == .user {
+                HStack(spacing: 6) {
+                    ForEach(images) { f in
+                        if let image = Pictures.shared.image(f) {
+                            Button { view(f) } label: {
+                                image.resizable().scaledToFill()
+                                    .frame(width: side, height: side)
+                                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line, lineWidth: 0.5))
+                            }
+                            .buttonStyle(Press())
+                        }
+                    }
+                }
+            } else {
+                ForEach(images) { f in
+                    if let image = Pictures.shared.image(f) {
+                        Button { view(f) } label: {
+                            image.resizable().scaledToFit()
+                                .frame(maxWidth: side, maxHeight: side)
+                                .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
+                        }
+                        .buttonStyle(Press())
+                    }
+                }
+            }
+            ForEach(others) { FileChip(file: $0) }
+        }
+    }
+}
+
+/// A full-screen image: tap, swipe down, X or Escape closes it.
+struct Viewer: View {
+    let file: File
+    let close: () -> Void
+    @State private var drag: CGFloat = 0
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.opacity(1 - min(0.6, abs(drag) / 400)).ignoresSafeArea()
+            if let image = Pictures.shared.image(file) {
+                image.resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(y: drag)
+            }
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
+                    .background(.regularMaterial, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .padding(Space.l)
+            .keyboardShortcut(.cancelAction)
+        }
+        .contentShape(.rect)
+        .onTapGesture(perform: close)
+        .gesture(DragGesture().onChanged { drag = $0.translation.height }.onEnded { g in
+            if abs(g.translation.height) > 120 { close() } else { withAnimation(.snappy) { drag = 0 } }
+        })
+        .presentationBackground(.clear)
+        #if os(macOS)
+        .frame(minWidth: 700, minHeight: 500)
+        #endif
+    }
+}
+
+// MARK: Asks
+
+/// An agent's question: pick options, type an answer, or open a link, then send or skip.
+struct AskCard: View {
+    let session: String
+    let ask: Ask
+    @State private var values: [String: [String]] = [:]
+
+    private var choices: Int { ask.fields.filter { $0.kind == .one || $0.kind == .many }.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    if !ask.message.isEmpty {
+                        Text(ask.message)
+                            .font(.headline)
+                            .foregroundStyle(Color.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Space.xs)
+                    }
+                    if let p = ask.permission {
+                        Text(p)
+                            .font(Fonts.mono)
+                            .foregroundStyle(Color.muted)
+                            .selectable()
+                            .lineLimit(8)
+                            .padding(Space.m)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    ForEach(ask.fields) { field($0) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+            .frame(maxHeight: compact ? 420 : 440)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.s) {
+                if let url = ask.url.flatMap(URL.init) {
+                    Link(destination: url) { Text("Open").frame(maxWidth: .infinity) }.secondary()
+                }
+                Button { answer(false) } label: { Text(ask.permission == nil ? "Skip" : "Deny").frame(maxWidth: .infinity) }
+                    .secondary()
+                Button { answer(true) } label: { Text(ask.permission != nil ? "Allow" : ask.url == nil ? "Send" : "Done").fontWeight(.semibold).frame(maxWidth: .infinity) }
+                    .primary()
+                    .keyboardShortcut(.return, modifiers: .command)
+            }
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+        }
+        .padding(compact ? Space.l : Space.m)
+        #if os(iOS)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+        #else
+        .glass()
+        #endif
+        .column(Space.s)
+        .padding(.vertical, Space.s)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Options as a plain list: a selection circle on the left, hairlines between, no boxes.
+    @ViewBuilder private func field(_ f: Ask.Field) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if choices > 1, f.kind == .one || f.kind == .many {
+                Text(f.title).font(.footnote.weight(.semibold)).foregroundStyle(Color.faint).padding(.horizontal, Space.xs)
+            }
+            switch f.kind {
+            case .one, .many:
+                VStack(spacing: 0) {
+                    ForEach(f.options, id: \.self) { o in
+                        let on = values[f.key, default: []].contains(o.value)
+                        Button { pick(f, o.value) } label: {
+                            HStack(alignment: o.about == nil ? .center : .firstTextBaseline, spacing: Space.m) {
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 21))
+                                    .foregroundStyle(on ? Color.brand : Color.faint.opacity(0.6))
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(o.title).foregroundStyle(Color.ink)
+                                    if let about = o.about { Text(about).font(.footnote).foregroundStyle(Color.faint).lineLimit(2) }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, Space.xs)
+                            .padding(.vertical, 10)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            case .text, .number:
+                HStack(spacing: Space.m) {
+                    if choices > 0 {
+                        Image(systemName: "pencil").font(.system(size: 17)).foregroundStyle(Color.faint).frame(width: 24)
+                    }
+                    TextField("", text: text(f), prompt: Text(f.kind == .text && choices > 0 ? "Other answer" : (f.about ?? f.title)).foregroundStyle(Color.faint), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...4)
+                        #if os(iOS)
+                        .keyboardType(f.kind == .number ? .decimalPad : .default)
+                        #endif
+                }
+                .padding(.horizontal, choices > 0 ? Space.xs : Space.m)
+                .padding(.vertical, 12)
+                .background(Color.primary.opacity(choices > 0 ? 0 : 0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            case .flag:
+                Toggle(f.title, isOn: Binding(get: { values[f.key]?.first == "true" }, set: { values[f.key] = [$0 ? "true" : "false"] }))
+                    .tint(Color.brand)
+                    .padding(.horizontal, Space.xs)
+                    .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func text(_ f: Ask.Field) -> Binding<String> {
+        Binding(get: { values[f.key]?.first ?? "" }, set: { values[f.key] = [$0] })
+    }
+
+    private func pick(_ f: Ask.Field, _ v: String) {
+        withAnimation(.snappy(duration: 0.15)) {
+            var list = values[f.key, default: []]
+            if f.kind == .many {
+                if let i = list.firstIndex(of: v) { list.remove(at: i) } else { list.append(v) }
+            } else {
+                list = list == [v] ? [] : [v]
+            }
+            values[f.key] = list
+        }
+    }
+
+    private func answer(_ accept: Bool) {
+        Store.shared.send(.answer(id: session, ask: ask.id, accept: accept, values: values))
+    }
+}
+
+private extension View {
+    /// The main action: tinted glass on iPhone, a filled button on the Mac.
+    func primary() -> some View {
+        #if os(iOS)
+        buttonStyle(.glassProminent).tint(Color.brand)
+        #else
+        buttonStyle(.borderedProminent).tint(Color.brand)
+        #endif
+    }
+
+    func secondary() -> some View {
+        #if os(iOS)
+        buttonStyle(.glass).foregroundStyle(Color.ink)
+        #else
+        buttonStyle(.bordered).tint(Color.ink)
+        #endif
+    }
+}
+
+// MARK: Pairing
+
+#if os(iOS)
+struct Pair: View {
+    let done: () -> Void
+
+    var body: some View {
+        VStack(spacing: Space.margin) {
+            Image("Mark").resizable().scaledToFit().frame(width: 44).foregroundStyle(Color.brand)
+            Scanner { if Store.shared.pair($0) { done() } }
+                .frame(width: 260, height: 260)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.large, style: .continuous).strokeBorder(Color.line, lineWidth: 0.5))
+            Text("Scan the code on your Mac").font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.surface.ignoresSafeArea())
+    }
+}
+
+struct Scanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let vc = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .fast, isHighlightingEnabled: false)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ vc: DataScannerViewController, context: Context) {
+        if !vc.isScanning { try? vc.startScanning() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let found: (String) -> Void
+        init(found: @escaping (String) -> Void) { self.found = found }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
+            for case .barcode(let b) in items { if let s = b.payloadStringValue { found(s) } }
+        }
+    }
+}
+#else
+/// The QR code the phone scans; a new code unpairs every phone.
+struct Code: View {
+    let close: () -> Void
+    private var store: Store { .shared }
+
+    var body: some View {
+        VStack(spacing: Space.l) {
+                if let image = qr(store.link) {
+                    Image(nsImage: image).interpolation(.none).resizable().frame(width: 220, height: 220)
+                        .padding(Space.l)
+                        .background(.white, in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
+                }
+                Text("Scan with Bit on your iPhone").font(Fonts.small).foregroundStyle(Color.faint)
+                HStack {
+                    Button("New Code") { store.rekey() }
+                    Spacer()
+                    Button("Done", action: close).keyboardShortcut(.defaultAction)
+                }
+        }
+        .padding(Space.margin)
+        .frame(width: 250)
+    }
+
+    private func qr(_ s: String) -> NSImage? {
+        let f = CIFilter.qrCodeGenerator()
+        f.message = Data(s.utf8)
+        f.correctionLevel = "M"
+        guard let out = f.outputImage, let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
+        return NSImage(cgImage: cg, size: out.extent.size)
+    }
+}
+#endif
+
+// MARK: Markdown
+
+/// Streamed text, shown at an even pace a word at a time rather than in the bursts it arrives in.
+/// Counts in UTF-8 bytes, which a string knows without walking it.
+struct Reveal: View {
+    let text: String
+    let live: Bool
+    @State private var target = 0
+    @State private var shown: Int?
+    @State private var fade = Fade.Stamps()
+    /// The fade only ticks while words are arriving or still fading in; idle (a tool running, a finished reply) it costs nothing.
+    @State private var moving = false
+    @State private var until = Date.distantPast
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !moving)) { t in
+            Markdown(text: live ? visible : text, fade: Fade(stamps: fade, now: t.date))
+        }
+        .onChange(of: text, initial: true) { target = text.utf8.count }
+        .task(id: live) {
+            guard live else {
+                // Let the last words finish fading in, then stop.
+                try? await Task.sleep(for: .seconds(Fade.duration + 0.1))
+                moving = false
+                return
+            }
+            // Text that's already long when you open the chat shows at once; only what comes after is paced.
+            if shown == nil { shown = target > 300 ? target : 0 }
+            while !Task.isCancelled {
+                if let s = shown, s < target {
+                    until = Date().addingTimeInterval(Fade.duration + 0.1)
+                    if !moving { moving = true }
+                    // A gentle ease, so the chat's growth (and the scroll that follows it) glides rather than jumps.
+                    withAnimation(.easeOut(duration: 0.18)) { shown = s + max(3, (target - s) / 6) }
+                } else if moving, Date() > until {
+                    moving = false
+                }
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+        }
+    }
+
+/// The text up to the last space or line break before the paced length.
+    private var visible: String {
+        let u = text.utf8, n = min(shown ?? target, u.count)
+        guard n < u.count else { return text }
+        var i = u.index(u.startIndex, offsetBy: n)
+        while i > u.startIndex {
+            let b = u[u.index(before: i)]
+            if b == 32 || b == 10 { break }
+            i = u.index(before: i)
+        }
+        return String(text[..<i])
+    }
+}
+
+/// Markdown, parsed once per text into plain blocks and kept, so redraws and streaming only parse what's new.
+struct Markdown: View {
+    let text: String
+    var fade: Fade?
+
+    enum Block {
+        case code(String)
+        case heading(AttributedString)
+        case bullet(AttributedString, CGFloat)
+        /// A numbered item: its number, text and indent.
+        case number(String, AttributedString, CGFloat)
+        case paragraph(AttributedString)
+        /// Rows of cells, the first one the header.
+        case table([[AttributedString]])
+    }
+
+    var body: some View {
+        let blocks = Markdown.parse(text)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(blocks.indices, id: \.self) { i in
+                // List items sit close together; everything else gets room to breathe.
+                view(blocks[i], i).padding(.top, Markdown.gap(blocks, i))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentTransition(.identity)
+        .tint(Color.brand)
+    }
+
+    private static func gap(_ blocks: [Block], _ i: Int) -> CGFloat {
+        if i == 0 { return 0 }
+        return item(blocks[i]) && item(blocks[i - 1]) ? 6 : Space.m
+    }
+
+    @ViewBuilder private func view(_ block: Block, _ i: Int) -> some View {
+                switch block {
+                case .code(let code):
+                    ScrollView(.horizontal) {
+                        Text(code)
+                            .textRenderer(Fade.Renderer(fade: fade, block: i))
+                            .font(Fonts.mono)
+                            .selectable()
+                            .padding(Space.m)
+                    }
+                    .scrollIndicators(.hidden)
+                    .background(Color.fill.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.small + 3, style: .continuous))
+                case .heading(let t):
+                    Text(t).textRenderer(Fade.Renderer(fade: fade, block: i)).font(Fonts.strong).padding(.top, 4)
+                case .bullet(let t, let indent):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").foregroundStyle(Color.faint)
+                        Text(t).textRenderer(Fade.Renderer(fade: fade, block: i)).selectable().fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, indent)
+                case .paragraph(let t):
+                    Text(t).textRenderer(Fade.Renderer(fade: fade, block: i)).selectable().fixedSize(horizontal: false, vertical: true)
+                case .number(let n, let t, let indent):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(n).monospacedDigit().foregroundStyle(Color.faint).frame(minWidth: 18, alignment: .trailing)
+                        Text(t).textRenderer(Fade.Renderer(fade: fade, block: i)).selectable().fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, indent)
+                case .table(let rows):
+                    table(rows, i)
+                }
+    }
+
+    /// A table as a card: a tinted header, hairlines between rows, cells that wrap past a sensible width,
+    /// and a sideways scroll when it's wider than the chat.
+    private func table(_ rows: [[AttributedString]], _ i: Int) -> some View {
+        let columns = rows.map(\.count).max() ?? 0
+        return ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(rows.indices, id: \.self) { r in
+                    if r > 0 {
+                        Rectangle().fill(Color.fill).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                    }
+                    GridRow {
+                        ForEach(0..<columns, id: \.self) { c in
+                            Cap(width: Bit.compact ? 200 : 280) {
+                                Text(c < rows[r].count ? rows[r][c] : "")
+                                    .textRenderer(Fade.Renderer(fade: fade, block: 100_000 + i * 1_000 + r * 50 + c))
+                                    .fontWeight(r == 0 ? .semibold : nil)
+                                    .foregroundStyle(r == 0 ? Color.ink : Color.muted)
+                                    .selectable()
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, Space.m)
+                            .padding(.vertical, Space.s)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(r == 0 ? Color.fill.opacity(0.6) : Color.clear)
+                        }
+                    }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: Radius.small + 3, style: .continuous).strokeBorder(Color.fill, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.small + 3, style: .continuous))
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    /// Lets text take up to `width` and wrap beyond it, even inside a sideways scroll that offers unlimited width.
+    private struct Cap: Layout {
+        let width: CGFloat
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? width, width), height: nil)) ?? .zero
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+
+    private static func item(_ b: Block) -> Bool {
+        switch b {
+        case .bullet, .number: true
+        default: false
+        }
+    }
+
+    private final class Parsed {
+        let blocks: [Block]
+        init(_ b: [Block]) { blocks = b }
+    }
+
+    private final class Styled {
+        let text: AttributedString
+        init(_ t: AttributedString) { text = t }
+    }
+
+    private static let parsed: NSCache<NSString, Parsed> = { let c = NSCache<NSString, Parsed>(); c.countLimit = 400; return c }()
+    private static let styled: NSCache<NSString, Styled> = { let c = NSCache<NSString, Styled>(); c.countLimit = 4000; return c }()
+
+    static func parse(_ text: String) -> [Block] {
+        if let hit = parsed.object(forKey: text as NSString) { return hit.blocks }
+        var out: [Block] = []
+        for (i, part) in text.components(separatedBy: "```").enumerated() {
+            if i % 2 == 1 {
+                let code = part.contains("\n") ? String(part.drop { $0 != "\n" }.dropFirst()) : part
+                out.append(.code(code.trimmingCharacters(in: .newlines)))
+            } else {
+                out += blocks(part)
+            }
+        }
+        parsed.setObject(Parsed(out), forKey: text as NSString)
+        return out
+    }
+
+    /// Headings, bullets and paragraphs; everything inline goes through AttributedString.
+    private static func blocks(_ s: String) -> [Block] {
+        var out: [Block] = [], para: [String] = [], rows: [[AttributedString]] = []
+        func end() {
+            let p = para.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !p.isEmpty { out.append(.paragraph(inline(p))) }
+            para = []
+            if !rows.isEmpty { out.append(.table(rows)) }
+            rows = []
+        }
+        for line in s.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if !rows.isEmpty, !t.hasPrefix("|") { end() }
+            if t.hasPrefix("|") {
+                if rows.isEmpty { end() }
+                var cells = t.dropFirst().components(separatedBy: "|")
+                if t.hasSuffix("|"), t.count > 1 { cells.removeLast() }
+                cells = cells.map { $0.trimmingCharacters(in: .whitespaces) }
+                // The |---|:--:| line under the header is markup, not a row.
+                if cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }) { continue }
+                rows.append(cells.map { inline($0) })
+            } else if t.hasPrefix("#") {
+                end()
+                out.append(.heading(inline(String(t.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces))))
+            } else if let dot = t.firstIndex(where: { $0 == "." || $0 == ")" }), dot > t.startIndex, t[..<dot].count <= 3,
+                      t[..<dot].allSatisfy(\.isNumber), t[t.index(after: dot)...].hasPrefix(" ") {
+                end()
+                out.append(.number(String(t[...dot]), inline(String(t[t.index(dot, offsetBy: 2)...])), CGFloat(line.prefix { $0 == " " }.count / 2) * 14))
+            } else if t.hasPrefix("- ") || t.hasPrefix("* ") {
+                end()
+                out.append(.bullet(inline(String(t.dropFirst(2))), CGFloat(line.prefix { $0 == " " }.count / 2) * 14))
+            } else if t.isEmpty {
+                end()
+            } else {
+                para.append(line)
+            }
+        }
+        end()
+        return out
+    }
+
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Bare web addresses become links too, not only Markdown ones.
+    static func linked(_ a: AttributedString) -> AttributedString {
+        var a = a
+        let plain = String(a.characters)
+        for m in detector?.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) ?? [] {
+            guard let url = m.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let r = Range(m.range, in: plain),
+                  let lo = AttributedString.Index(r.lowerBound, within: a), let hi = AttributedString.Index(r.upperBound, within: a),
+                  a[lo..<hi].runs.allSatisfy({ $0.link == nil }) else { continue }
+            a[lo..<hi].link = url
+        }
+        // Every link, Markdown or bare, in the brand orange and underlined.
+        for run in a.runs where run.link != nil {
+            a[run.range].foregroundColor = Color.brand
+            a[run.range].underlineStyle = .single
+        }
+        return a
+    }
+
+    /// Inline styling per paragraph, kept, so a streaming reply restyles only its last paragraph.
+    private static func inline(_ s: String) -> AttributedString {
+        if let hit = styled.object(forKey: s as NSString) { return hit.text }
+        let t = linked((try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s))
+        styled.setObject(Styled(t), forKey: s as NSString)
+        return t
+    }
+}
+
+/// Streaming text the way Claude and ChatGPT show it: each new word fades in out of a slight blur.
+/// The renderer notes when each block first had a given number of glyphs, and draws glyphs from
+/// that moment on, fully settled after `duration`. Text that was there when the chat opened shows at once.
+struct Fade {
+    static let duration = 0.45
+    let stamps: Stamps
+    let now: Date
+
+    /// When each block's glyphs appeared: per block, glyph counts in the order they were reached, with the time.
+    final class Stamps {
+        var seen: [Int: [(count: Int, at: Date)]] = [:]
+        var started: Date?
+    }
+
+    struct Renderer: TextRenderer {
+        let fade: Fade?
+        let block: Int
+
+        func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+            guard let fade else { return draw(layout, &ctx) }
+            let stamps = fade.stamps, now = fade.now
+            let total = layout.reduce(0) { $0 + $1.reduce(0) { $0 + $1.count } }
+            // The first look shows what's already there as settled; later growth is new.
+            if stamps.started == nil { stamps.started = now }
+            let first = now.timeIntervalSince(stamps.started!) < 0.05
+            var list = stamps.seen[block] ?? []
+            if total > (list.last?.count ?? 0) {
+                list.append((total, first ? .distantPast : now))
+                stamps.seen[block] = list
+            }
+            // Nothing still fading: draw it plainly.
+            guard let recent = list.last, now.timeIntervalSince(recent.at) < Fade.duration else { return draw(layout, &ctx) }
+            var g = 0, stamp = 0
+            for line in layout {
+                for run in line {
+                    for slice in run {
+                        while stamp < list.count - 1, g >= list[stamp].count { stamp += 1 }
+                        let p = min(1, max(0, now.timeIntervalSince(list[stamp].at) / Fade.duration))
+                        g += slice.count
+                        if p >= 1 { ctx.draw(slice); continue }
+                        let e = 1 - pow(1 - p, 3)
+                        var c = ctx
+                        c.opacity = e
+                        if e < 0.95 { c.addFilter(.blur(radius: (1 - e) * 4)) }
+                        c.draw(slice)
+                    }
+                }
+            }
+        }
+
+        private func draw(_ layout: Text.Layout, _ ctx: inout GraphicsContext) {
+            for line in layout { ctx.draw(line) }
+        }
+    }
+}
+
+#if os(iOS)
+import SafariServices
+
+struct Web: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// A web page in Safari's own sheet.
+struct Browser: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
+}
+#endif
+
+extension View {
+    /// Selectable text on the Mac. On iPhone, selectable text takes over link taps (they'd skip the browser sheet),
+    /// so there a long press copies the whole message instead.
+    @ViewBuilder func selectable() -> some View {
+        #if os(macOS)
+        textSelection(.enabled)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func copyable(_ text: String) -> some View {
+        #if os(iOS)
+        if text.isEmpty { self } else {
+            contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+        }
+        #else
+        self
+        #endif
+    }
+}
