@@ -17,6 +17,8 @@ cp -R build/Build/Products/Release/Bit.app /Applications/
 
 Set your own team and bundle IDs in `src/project.yml`, deploy `relay/` with `npx wrangler deploy` and point `Relay.host` in `src/Model.swift` at it. Then run the `Bit` scheme on your iPhone and scan the code on your Mac.
 
+For the Chrome button (pick any element and it goes into your open Bit chat): load `chrome/` at `chrome://extensions` with Load unpacked.
+
 ## Secrets
 
 Optional, in `~/Library/Application Support/Bit/` on the Mac:

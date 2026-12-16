@@ -196,6 +196,8 @@ enum Message: Codable {
     /// Asking for an image by its hash, and the image.
     case fetch(ref: String)
     case blob(ref: String, data: Data)
+    /// Something you picked on a page with the Bit button in Chrome, for the message you're writing on the Mac.
+    case pick(text: String, file: File?)
 }
 
 enum Relay {
