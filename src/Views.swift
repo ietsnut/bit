@@ -753,21 +753,6 @@ struct Line: View {
     }
 }
 
-/// Picked in Chrome with the Bit button: into the message on screen, ready for you to say what's wrong.
-struct Picks: ViewModifier {
-    @Binding var draft: String
-    @Binding var files: [File]
-
-    func body(content: Content) -> some View {
-        content.onChange(of: Store.shared.picked?.id) {
-            guard let p = Store.shared.picked else { return }
-            draft = p.text + draft
-            if let f = p.file { files.append(f) }
-            Store.shared.picked = nil
-        }
-    }
-}
-
 func folder(_ path: String) -> String { (path as NSString).lastPathComponent }
 
 // MARK: Chat
@@ -880,7 +865,6 @@ struct Chat: View {
             }
         }
         #if os(macOS)
-        .modifier(Picks(draft: $draft, files: $files))
         .overlay(alignment: .topTrailing) {
             SubsFloat(meta: meta).padding(Space.m)
         }

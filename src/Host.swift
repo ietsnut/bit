@@ -75,7 +75,6 @@ final class Host {
         local.onOpen = { [weak self] in self?.snapshot() }
         UserDefaults.standard.set(Array(mine), forKey: "mine")
         Chrome.shared.start()
-        Chrome.shared.picked = { [weak self] text, file in self?.emit(.pick(text: text, file: file)) }
         wire()
         Task { await refresh() }
     }

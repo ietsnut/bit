@@ -18,8 +18,6 @@ final class Chrome {
     private var waiting: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     /// The server's answer to `initialize`, given to every session that connects.
     private var hello: [String: Any] = [:]
-    /// The Bit extension's picks (`POST /pick`): what to say about the element, and its screenshot.
-    var picked: (String, File?) -> Void = { _, _ in }
 
     func start() {
         guard listener == nil else { return }
@@ -54,15 +52,13 @@ final class Chrome {
                 if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
                     let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self)
                     let lines = head.components(separatedBy: "\r\n")
-                    let request = lines.first?.split(separator: " ").map(String.init) ?? []
-                    let method = request.first ?? "", path = request.count > 1 ? request[1] : ""
+                    let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
                     let length = lines.dropFirst().compactMap { l -> Int? in
                         let p = l.split(separator: ":", maxSplits: 1)
                         return p.count == 2 && p[0].lowercased() == "content-length" ? Int(p[1].trimmingCharacters(in: .whitespaces)) : nil
                     }.first ?? 0
                     let body = buf[end.upperBound...]
                     if body.count >= length {
-                        if path == "/pick" { return self.pick(c, method, Data(body.prefix(length))) }
                         await self.answer(c, method, Data(body.prefix(length)))
                         return
                     }
@@ -71,19 +67,6 @@ final class Chrome {
                 self.read(c, buf)
             }
         }
-    }
-
-    /// From the extension: the page, the element and a screenshot of it, turned into text and an image for your message.
-    private func pick(_ c: NWConnection, _ method: String, _ body: Data) {
-        guard method == "POST", let p = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return reply(c, 400, nil) }
-        let s = { (k: String) in (p[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        var text = "In Chrome, “\(s("title") ?? "page")” (\(s("url") ?? "")):"
-        if let selector = s("selector") { text += " `\(selector)`" }
-        if let html = s("html") { text += "\n```html\n\(html.prefix(1500))\n```" }
-        let file = s("image").flatMap { $0.split(separator: ",").last }.flatMap { Data(base64Encoded: String($0)) }
-            .map { File(name: "element.png", mime: "image/png", data: $0) }
-        picked(text + "\n\n", file)
-        reply(c, 200, nil)
     }
 
     private func answer(_ c: NWConnection, _ method: String, _ body: Data) async {

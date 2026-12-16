@@ -24,8 +24,6 @@ final class Store {
         didSet { UserDefaults.standard.set(drafts, forKey: "drafts") }
     }
     var target: String?
-    /// The last thing picked in Chrome; the chat on screen on the Mac adds it to its message.
-    var picked: (id: UUID, text: String, file: File?)?
 
     /// Unsent attachments per session, kept like drafts, as files: they can be large.
     func attachments(_ key: String) -> [File] {
@@ -293,11 +291,6 @@ final class Store {
             keep(id)
         case .blob(let ref, let data):
             Pictures.shared.arrived(ref, data)
-        case .pick(let text, let file):
-            #if os(macOS)
-            picked = (UUID(), text, file)
-            NSApp.activate()
-            #endif
         default: break
         }
     }
