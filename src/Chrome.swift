@@ -281,14 +281,16 @@ final class Chrome {
           *{font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
           button{font-size:13px;font-weight:500;color:#fff;background:#1c1c1e;border:0;border-radius:18px;height:36px;padding:0 16px;box-shadow:0 2px 12px rgba(0,0,0,.25);cursor:pointer}
           button.on{background:#0a84ff}
+          button{display:flex;align-items:center;gap:7px}
+          svg{width:15px;height:15px;flex:none}
           .box{position:fixed;width:300px;box-sizing:border-box;background:#1c1c1e;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
           textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:54px;font-size:13px;line-height:1.4;color:#fff;white-space:pre-wrap}
           textarea::placeholder{color:#8e8e93}
           .ring{position:fixed;pointer-events:none;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.08);display:none}
           .tag{position:absolute;left:-2px;bottom:100%;margin-bottom:4px;white-space:nowrap;font-size:11px;font-weight:500;color:#fff;background:#0a84ff;border-radius:4px;padding:2px 6px}
           .ring.low .tag{bottom:auto;top:100%;margin:4px 0 0}
-        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea></div><button>Comment</button>`;
-        const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button');
+        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea></div><button><svg viewBox="0 0 106.96 108.89"><path fill="currentColor" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg><span>Comment</span></button>`;
+        const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button'), label = button.querySelector('span');
         let picking = false, el = null, hover = null, up = 0;
         // ↑ and ↓ (⌥↑ and ⌥↓ while typing) grow the pick to the containing element and back.
         const lift = (e, n) => { for (let i = 0; i < n && e.parentElement && e.parentElement !== document.documentElement; i++) e = e.parentElement; return e; };
@@ -303,7 +305,7 @@ final class Chrome {
           Object.assign(ring.style, { display: 'block', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 'px', height: r.height + 'px' });
         };
         const ours = (e) => e.composedPath().includes(host);
-        const stop = () => { picking = false; button.classList.remove('on'); button.textContent = 'Comment'; };
+        const stop = () => { picking = false; button.classList.remove('on'); label.textContent = 'Comment'; };
         const reset = () => { stop(); el = null; hover = null; up = 0; b.kids = []; box.style.display = 'none'; area.value = ''; place(null); };
         b.done = () => { if (!el && box.style.display === 'none') place(null); };
         const selector = (e) => {
@@ -319,7 +321,7 @@ final class Chrome {
         };
         button.addEventListener('click', () => {
           if (picking || el) return reset();
-          picking = true; button.classList.add('on'); button.textContent = 'Pick an element · ↑ for its container';
+          picking = true; button.classList.add('on'); label.textContent = 'Pick an element · ↑ for its container';
         });
         document.addEventListener('mousemove', (e) => {
           if (!picking || ours(e)) return;
@@ -362,8 +364,8 @@ final class Chrome {
           const sent = el;
           box.style.display = 'none'; area.value = ''; el = null;
           place(sent);
-          button.textContent = 'Sent';
-          setTimeout(() => { if (button.textContent === 'Sent') button.textContent = 'Comment'; b.done(); }, 6000);
+          label.textContent = 'Sent';
+          setTimeout(() => { if (label.textContent === 'Sent') label.textContent = 'Comment'; b.done(); }, 6000);
         });
         for (const t of ['keyup', 'keypress']) area.addEventListener(t, (e) => e.stopPropagation());
         document.documentElement.appendChild(host);
