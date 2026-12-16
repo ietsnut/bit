@@ -8,8 +8,8 @@
     <style>
       button { position: fixed; right: 18px; bottom: 18px; z-index: 2147483647; width: 40px; height: 40px; border-radius: 20px;
         border: 1px solid rgba(255,255,255,.14); background: #141416; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: pointer;
-        display: grid; place-items: center; padding: 0; opacity: .55; transition: opacity .15s, transform .15s }
-      button:hover, button.on { opacity: 1; transform: scale(1.06) }
+        display: grid; place-items: center; padding: 0; transition: transform .15s }
+      button:hover, button.on { transform: scale(1.06) }
       button.done { background: #1c7c45 }
       svg { width: 20px; height: 20px }
       .box { position: fixed; z-index: 2147483646; pointer-events: none; border: 2px solid #ff6333; border-radius: 6px;
