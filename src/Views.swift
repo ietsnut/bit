@@ -121,7 +121,7 @@ struct Side: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.m) {
+            LazyVStack(alignment: .leading, spacing: Space.xs) {
                 if store.metas.isEmpty {
                     Text("No sessions").foregroundStyle(Color.faint).frame(maxWidth: .infinity).padding(.top, 40)
                 }
