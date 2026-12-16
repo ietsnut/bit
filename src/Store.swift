@@ -351,7 +351,16 @@ extension Store {
         var rate = Meta(id: "demo:rate", title: "Rate limits for the public API", agent: .codex, dir: home + "ledger", updated: ago(1), running: true)
         rate.started = ago(9)
         let invoices = Meta(id: "demo:pdf", title: "Invoice PDFs with the new layout", agent: .claude, dir: home + "ledger", updated: ago(180), read: ago(60))
-        metas = [main, tests, ask, dark, rate, invoices]
+        var page = Meta(id: "demo:page", title: "Check the landing page", agent: .codex, dir: home + "pulse", updated: ago(0))
+        page.read = ago(0)
+        page.settings = [Setting(id: "model", name: "Model", kind: "model", value: "gpt", choices: [.init(value: "gpt", name: "GPT-6")]),
+                         Setting(id: "effort", name: "Effort", kind: "thought_level", value: "medium", choices: [.init(value: "medium", name: "Medium")])]
+        page.context = 12
+        metas = [main, tests, ask, dark, page, rate, invoices]
+        items["demo:page"] = [
+            Item(kind: .user, text: "Open the repo in Chrome and show me the README."),
+            Item(kind: .text, text: "It's in front of you now, in your own Chrome. The banner and the build steps are at the top; the secrets section is right under them."),
+        ]
         items["demo:sync"] = [
             Item(kind: .user, text: "Edits made offline get lost when two devices sync. Make the editor work offline and merge cleanly when it's back."),
             Item(kind: .text, text: """
@@ -381,6 +390,7 @@ extension Store {
             Running the sync tests now.
             """),
         ]
-        if !ProcessInfo.processInfo.arguments.contains("-list") { target = main.id }
+        let args = ProcessInfo.processInfo.arguments
+        if !args.contains("-list") { target = args.contains("-chrome") ? page.id : main.id }
     }
 }
