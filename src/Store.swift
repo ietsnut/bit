@@ -390,6 +390,15 @@ extension Store {
             Running the sync tests now.
             """),
         ]
+        usage = [Usage(id: "c5", agent: .claude, label: "5-hour limit", percent: 38), Usage(id: "cw", agent: .claude, label: "Weekly limit", percent: 61),
+                 Usage(id: "xw", agent: .codex, label: "Weekly limit", percent: 27),
+                 Usage(id: "gw", agent: .antigravity, label: "Weekly limit", percent: 14), Usage(id: "g5", agent: .antigravity, label: "5-hour limit", percent: 6)]
+        #if os(iOS)
+        if ProcessInfo.processInfo.arguments.contains("-widget") {
+            Shared.usage = usage
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        #endif
         let args = ProcessInfo.processInfo.arguments
         if !args.contains("-list") { target = args.contains("-chrome") ? page.id : main.id }
     }
