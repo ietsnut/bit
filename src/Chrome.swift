@@ -286,18 +286,27 @@ final class Chrome {
           textarea::placeholder{color:#8e8e93}
           .hint{font-size:11px;color:#8e8e93;margin-top:6px}
           .ring{position:fixed;pointer-events:none;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.08);display:none}
-        </style><div class=ring></div><div class=box><textarea placeholder="What should change?"></textarea><div class=hint></div></div><button>Comment</button>`;
+          .tag{position:absolute;left:-2px;bottom:100%;margin-bottom:4px;white-space:nowrap;font-size:11px;font-weight:500;color:#fff;background:#0a84ff;border-radius:4px;padding:2px 6px}
+          .ring.low .tag{bottom:auto;top:100%;margin:4px 0 0}
+        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea><div class=hint></div></div><button>Comment</button>`;
         const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'),
               hint = root.querySelector('.hint'), button = root.querySelector('button');
-        let picking = false, el = null;
+        let picking = false, el = null, hover = null, up = 0;
+        // ↑ and ↓ (⌥↑ and ⌥↓ while typing) grow the pick to the containing element and back.
+        const lift = (e, n) => { for (let i = 0; i < n && e.parentElement && e.parentElement !== document.documentElement; i++) e = e.parentElement; return e; };
+        const target = () => hover && lift(hover, up);
+        const tag = root.querySelector('.tag');
+        const name = (e) => e.localName + (e.id ? '#' + e.id : '') + [...e.classList].slice(0, 2).map(c => '.' + c).join('');
         const place = (e) => {
           if (!e) { ring.style.display = 'none'; return; }
           const r = e.getBoundingClientRect();
+          tag.textContent = name(e) + '  ' + Math.round(r.width) + '×' + Math.round(r.height);
+          ring.classList.toggle('low', r.top < 24);
           Object.assign(ring.style, { display: 'block', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 'px', height: r.height + 'px' });
         };
         const ours = (e) => e.composedPath().includes(host);
         const stop = () => { picking = false; button.classList.remove('on'); button.textContent = 'Comment'; };
-        const reset = () => { stop(); el = null; box.style.display = 'none'; area.value = ''; place(null); };
+        const reset = () => { stop(); el = null; hover = null; up = 0; b.kids = []; box.style.display = 'none'; area.value = ''; place(null); };
         b.done = () => { if (!el && box.style.display === 'none') place(null); };
         const selector = (e) => {
           const parts = [];
@@ -312,23 +321,42 @@ final class Chrome {
         };
         button.addEventListener('click', () => {
           if (picking || el) return reset();
-          picking = true; button.classList.add('on'); button.textContent = 'Pick an element';
+          picking = true; button.classList.add('on'); button.textContent = 'Pick an element · ↑ for its container';
         });
-        document.addEventListener('mousemove', (e) => { if (picking && !ours(e)) place(e.target); }, true);
+        document.addEventListener('mousemove', (e) => {
+          if (!picking || ours(e)) return;
+          if (e.target !== hover) { hover = e.target; up = 0; }
+          place(target());
+        }, true);
+        document.addEventListener('keydown', (e) => {
+          if (!picking || !hover) return;
+          if (e.key === 'Escape') { e.preventDefault(); return reset(); }
+          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+          e.preventDefault(); e.stopPropagation();
+          if (e.key === 'ArrowUp' && lift(hover, up + 1) !== lift(hover, up)) up++;
+          if (e.key === 'ArrowDown' && up > 0) up--;
+          place(target());
+        }, true);
         document.addEventListener('click', (e) => {
           if (!picking || ours(e)) return;
           e.preventDefault(); e.stopPropagation();
-          el = e.target; stop(); place(el);
+          el = target() || e.target; b.kids = []; stop(); place(el);
           const r = el.getBoundingClientRect();
           const top = r.bottom + 8 + 110 < innerHeight ? r.bottom + 8 : Math.max(8, r.top - 118);
           Object.assign(box.style, { display: 'block', left: Math.min(Math.max(8, r.left), innerWidth - 308) + 'px', top: top + 'px' });
-          hint.textContent = 'Enter sends to ' + (b.label || 'the agent') + ' · Esc cancels';
+          hint.textContent = 'Enter sends to ' + (b.label || 'the agent') + ' · ⌥↑ bigger · Esc cancels';
           area.focus();
         }, true);
         addEventListener('scroll', () => { if (el) place(el); }, true);
         area.addEventListener('keydown', (e) => {
           e.stopPropagation();
           if (e.key === 'Escape') return reset();
+          if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            if (e.key === 'ArrowUp' && lift(el, 1) !== el) { (b.kids ||= []).push(el); el = lift(el, 1); }
+            else if (e.key === 'ArrowDown' && b.kids?.length) el = b.kids.pop();
+            return place(el);
+          }
           if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
           e.preventDefault();
           const text = area.value.trim();
