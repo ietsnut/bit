@@ -571,9 +571,37 @@ final class Host {
 
     /// A push to the phones, and news for the orchestrator: said on a call that's going, or a reason to ring.
     private func alert(_ title: String, _ body: String, _ id: String, _ agent: Agent = .claude) {
-        Push.shared.send(title, body, id, agent)
+        Task { Push.shared.send(title, await Host.brief(body), id, agent) }
         latest[id] = String(body.prefix(1500))
         call.news("\(agent.name), in “\(title)”: \(body.prefix(600))")
+    }
+
+    /// A notification's text: a few words on what happened, by a small model when there's an OpenAI key,
+    /// else the reply's first sentence, cut short.
+    private static func brief(_ text: String) async -> String {
+        let plain = text.replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let key = try? String(contentsOf: Adapters.folder.appending(path: "openai"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
+            var req = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!, timeoutInterval: 6)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "authorization")
+            req.setValue("application/json", forHTTPHeaderField: "content-type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "model": "gpt-6-luna",
+                "instructions": "Summarize this coding agent's reply as a push notification: 2 to 6 words, plain, no period. Say the outcome or the question it asks.",
+                "input": String(plain.prefix(4000)),
+            ])
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let out = (j["output"] as? [[String: Any]])?.flatMap({ $0["content"] as? [[String: Any]] ?? [] }).compactMap({ $0["text"] as? String }).first?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty, out.count <= 80 {
+                return out
+            }
+        }
+        let first = plain.split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? plain
+        guard first.count > 70 else { return first }
+        let cut = first.prefix(70)
+        return String(cut[..<(cut.lastIndex(of: " ") ?? cut.endIndex)]) + "…"
     }
 
     // MARK: Orchestrator tools
