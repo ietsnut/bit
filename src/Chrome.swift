@@ -218,13 +218,13 @@ final class Chrome {
         text(r).split(separator: "\n").first { $0.hasSuffix("[selected]") }.flatMap { l in Int(l.prefix { $0.isNumber }) }
     }
 
-    /// Every 2 seconds, each linked tab: make sure the button is there (a reload removes it) and collect comments.
+    /// Several times a second, each linked tab: make sure the button is there (a reload removes it) and collect comments.
     private func poll() {
         guard polling == nil else { return }
         polling = Task {
             while !links.isEmpty {
                 for (page, session) in links { await check(page, session) }
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .milliseconds(400))
             }
             polling = nil
         }
@@ -232,9 +232,12 @@ final class Chrome {
 
     private func check(_ page: Int, _ session: String) async {
         guard let title = Host.shared?.title(session) else { links[page] = nil; return }
-        let label = (try? JSONSerialization.data(withJSONObject: [title], options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
-        let js = Chrome.script.replacingOccurrences(of: "LABEL", with: "\(label)[0]")
-        guard let r = try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "function": js]]) else { return }
+        // Usually just collect (a few bytes); the whole script only when the button isn't there yet.
+        var r = try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "waitForStableDom": false,
+            "function": "() => window.__bit?.host?.isConnected ? window.__bit.out.splice(0) : null"]])
+        if r != nil, Chrome.text(r!).contains("```json\nnull\n```") { r = nil }
+        if r == nil { r = await inject(page, title) }
+        guard let r else { return }
         let text = Chrome.text(r)
         if (r["result"] as? [String: Any])?["isError"] as? Bool == true {
             if text.contains("No page") { links[page] = nil }
@@ -243,6 +246,12 @@ final class Chrome {
         guard let a = text.range(of: "```json\n"), let b = text.range(of: "\n```", range: a.upperBound..<text.endIndex),
               let list = try? JSONSerialization.jsonObject(with: Data(text[a.upperBound..<b.lowerBound].utf8)) as? [[String: Any]] else { return }
         for c in list { await deliver(page, session, c) }
+    }
+
+    private func inject(_ page: Int, _ title: String) async -> [String: Any]? {
+        let label = (try? JSONSerialization.data(withJSONObject: [title], options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
+        let js = Chrome.script.replacingOccurrences(of: "LABEL", with: "\(label)[0]")
+        return try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "function": js]])
     }
 
     /// A comment goes to the session as a message: your words, the element, and a screenshot with it outlined.
@@ -279,35 +288,37 @@ final class Chrome {
         const root = host.attachShadow({ mode: 'open' });
         root.innerHTML = `<style>
           *{font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
-          button{font-size:13px;font-weight:500;color:#fff;background:#1c1c1e;border:0;border-radius:18px;height:36px;padding:0 16px;box-shadow:0 2px 12px rgba(0,0,0,.25);cursor:pointer}
-          button.on{background:#0a84ff}
+          button{font-size:13px;font-weight:500;color:#fff;background:#3a3a3c;border:0;border-radius:18px;height:36px;padding:0 16px;box-shadow:0 2px 12px rgba(0,0,0,.25);cursor:pointer}
+          button.on{background:#ff6333}
           button{display:flex;align-items:center;gap:7px}
           svg{width:15px;height:15px;flex:none}
-          .box{position:fixed;width:300px;box-sizing:border-box;background:#1c1c1e;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
+          .box{position:fixed;width:300px;box-sizing:border-box;background:#3a3a3c;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px rgba(0,0,0,.3);display:none}
           textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:54px;font-size:13px;line-height:1.4;color:#fff;white-space:pre-wrap}
           textarea::placeholder{color:#8e8e93}
-          .ring{position:fixed;pointer-events:none;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.08);display:none}
-          .tag{position:absolute;left:-2px;bottom:100%;margin-bottom:4px;white-space:nowrap;font-size:11px;font-weight:500;color:#fff;background:#0a84ff;border-radius:4px;padding:2px 6px}
-          .ring.low .tag{bottom:auto;top:100%;margin:4px 0 0}
-        </style><div class=ring><span class=tag></span></div><div class=box><textarea placeholder="What should change?"></textarea></div><button><svg viewBox="0 0 106.96 108.89"><path fill="currentColor" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg><span>Comment</span></button>`;
+          .ring{position:fixed;pointer-events:none;box-sizing:border-box;border:1.5px solid #ff6333;border-radius:6px;background:rgba(255,99,51,.05);box-shadow:0 0 0 4px rgba(255,99,51,.14);display:none;transition:left .08s,top .08s,width .08s,height .08s}
+        </style><div class=ring></div><div class=box><textarea placeholder="What should change?"></textarea></div><button><svg viewBox="0 0 106.96 108.89"><path fill="currentColor" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg><span>Comment</span></button>`;
         const ring = root.querySelector('.ring'), box = root.querySelector('.box'), area = root.querySelector('textarea'), button = root.querySelector('button'), label = button.querySelector('span');
         let picking = false, el = null, hover = null, up = 0;
         // ↑ and ↓, while picking and while typing, grow the pick to the containing element and back.
         const lift = (e, n) => { for (let i = 0; i < n && e.parentElement && e.parentElement !== document.documentElement; i++) e = e.parentElement; return e; };
         const target = () => hover && lift(hover, up);
-        const tag = root.querySelector('.tag');
-        const name = (e) => e.localName + (e.id ? '#' + e.id : '') + [...e.classList].slice(0, 2).map(c => '.' + c).join('');
         const place = (e) => {
           if (!e) { ring.style.display = 'none'; return; }
           const r = e.getBoundingClientRect();
-          tag.textContent = name(e) + '  ' + Math.round(r.width) + '×' + Math.round(r.height);
-          ring.classList.toggle('low', r.top < 24);
-          Object.assign(ring.style, { display: 'block', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 'px', height: r.height + 'px' });
+          Object.assign(ring.style, { display: 'block', left: r.left - 3 + 'px', top: r.top - 3 + 'px', width: r.width + 6 + 'px', height: r.height + 6 + 'px' });
         };
         const ours = (e) => e.composedPath().includes(host);
         const stop = () => { picking = false; button.classList.remove('on'); label.textContent = 'Comment'; };
         const reset = () => { stop(); el = null; hover = null; up = 0; b.kids = []; box.style.display = 'none'; area.value = ''; place(null); };
-        b.done = () => { if (!el && box.style.display === 'none') place(null); };
+        // From Enter until the host's screenshot (well under a second) the page holds still, so it shows what you meant.
+        let sending = false;
+        b.done = () => {
+          if (!sending) return;
+          sending = false; label.textContent = 'Comment';
+          if (!el && box.style.display === 'none') place(null);
+        };
+        for (const t of ['keydown', 'keyup', 'pointerdown', 'mousedown', 'click', 'wheel'])
+          addEventListener(t, (e) => { if (sending) { e.preventDefault(); e.stopImmediatePropagation(); } }, { capture: true, passive: false });
         const selector = (e) => {
           const parts = [];
           for (; e && e.nodeType === 1 && parts.length < 5; e = e.parentElement) {
@@ -320,8 +331,9 @@ final class Chrome {
           return parts.join(' > ');
         };
         button.addEventListener('click', () => {
+          if (sending) return;
           if (picking || el) return reset();
-          picking = true; button.classList.add('on'); label.textContent = 'Pick an element · ↑ for its container';
+          picking = true; button.classList.add('on'); label.textContent = 'Pick an element';
         });
         document.addEventListener('mousemove', (e) => {
           if (!picking || ours(e)) return;
@@ -337,6 +349,9 @@ final class Chrome {
           if (e.key === 'ArrowDown' && up > 0) up--;
           place(target());
         }, true);
+        // While picking, the press that picks doesn't reach the page either.
+        for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'touchstart', 'touchend'])
+          document.addEventListener(t, (e) => { if (picking && !ours(e)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
         document.addEventListener('click', (e) => {
           if (!picking || ours(e)) return;
           e.preventDefault(); e.stopPropagation();
@@ -364,10 +379,13 @@ final class Chrome {
           const sent = el;
           box.style.display = 'none'; area.value = ''; el = null;
           place(sent);
-          label.textContent = 'Sent';
-          setTimeout(() => { if (label.textContent === 'Sent') label.textContent = 'Comment'; b.done(); }, 6000);
+          label.textContent = 'Sending…'; sending = true;
+          setTimeout(b.done, 3000);
         });
         for (const t of ['keyup', 'keypress']) area.addEventListener(t, (e) => e.stopPropagation());
+        // Clicks and keys on the button and the box are ours; the page never sees them.
+        for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend', 'keydown', 'keyup', 'keypress', 'wheel'])
+          host.addEventListener(t, (e) => e.stopPropagation());
         document.documentElement.appendChild(host);
       }
       b.label = LABEL;
