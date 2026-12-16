@@ -7,7 +7,7 @@
   root.innerHTML = `
     <style>
       button { position: fixed; right: 18px; bottom: 18px; z-index: 2147483647; width: 40px; height: 40px; border-radius: 20px;
-        border: 1px solid rgba(255,255,255,.14); background: #1e1f22; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: pointer;
+        border: 1px solid rgba(255,255,255,.14); background: #141416; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: pointer;
         display: grid; place-items: center; padding: 0; opacity: .55; transition: opacity .15s, transform .15s }
       button:hover, button.on { opacity: 1; transform: scale(1.06) }
       button.done { background: #1c7c45 }
@@ -16,7 +16,7 @@
         background: rgba(255,99,51,.10); display: none; transition: all .06s }
     </style>
     <div class="box"></div>
-    <button title="Pick something for Bit (⌥⇧S)"><svg viewBox="0 0 106.96 108.89"><path fill="#ff6333" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg></button>`
+    <button title="Pick something for Bit (⌥⇧S)"><svg viewBox="0 0 106.96 108.89"><path fill="#fff" d="M51.11.04c72.27-2.420,75.02,105.84,4.570,108.79C-15.99,111.83-19.5,2.41,51.11.04ZM49.53,4.77C32.75,5.39,12.77,23.49,6.89,38.58c-8.830,22.670,4.370,35.010,26.620,25.810,16.760-6.930,36.610-29.340,32.530-48.720-1.480-7.040-9.680-11.160-16.510-10.910ZM82.91,41.39c-13.910,1.750-29.260,14.910-36.260,26.600-15.460,25.830-1.100,45.710,26.920,30.880,13.370-7.080,28.180-24.350,29.350-39.900.94-12.580-8.030-19.090-20-17.590Z"/></svg></button>`
   document.documentElement.appendChild(host)
   const button = root.querySelector('button'), box = root.querySelector('.box')
   let picking = false, target = null
