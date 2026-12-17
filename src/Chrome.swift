@@ -100,13 +100,7 @@ final class Chrome {
             if name == "initialize" {
                 out["result"] = hello
             } else {
-                var params = m["params"] as? [String: Any] ?? [:]
-                // Every agent's tabs open in your own Chrome window: no separate incognito window per "isolated context".
-                if name == "tools/call", params["name"] as? String == "new_page", var a = params["arguments"] as? [String: Any] {
-                    a["isolatedContext"] = nil
-                    params["arguments"] = a
-                }
-                var r = try await call(name, params)
+                var r = try await call(name, m["params"] as? [String: Any] ?? [:])
                 if name == "tools/list" { r = Chrome.plain(r) }
                 if let e = r["error"] { out["error"] = e } else { out["result"] = r["result"] ?? [String: Any]() }
                 if let session, !session.isEmpty, name == "tools/call", r["error"] == nil, let p = m["params"] as? [String: Any] {
@@ -128,16 +122,18 @@ final class Chrome {
         reply(c, 200, try? JSONSerialization.data(withJSONObject: out))
     }
 
-    /// The tool list without new_page's `isolatedContext`, so agents don't ask for windows they won't get.
+    /// Each isolated context is a new incognito window, so new_page's `isolatedContext` says to use it only when it's needed.
     private static func plain(_ r: [String: Any]) -> [String: Any] {
         guard var result = r["result"] as? [String: Any], var tools = result["tools"] as? [[String: Any]] else { return r }
         for i in tools.indices where tools[i]["name"] as? String == "new_page" {
-            if var schema = tools[i]["inputSchema"] as? [String: Any], var props = schema["properties"] as? [String: Any] {
-                props["isolatedContext"] = nil
-                schema["properties"] = props
-                schema["required"] = (schema["required"] as? [String])?.filter { $0 != "isolatedContext" }
-                tools[i]["inputSchema"] = schema
-            }
+            guard var schema = tools[i]["inputSchema"] as? [String: Any], var props = schema["properties"] as? [String: Any],
+                  var field = props["isolatedContext"] as? [String: Any] else { continue }
+            field["description"] = "Leave this out unless you truly need a clean slate (separate cookies and logins, say to test signing in as another user): "
+                + "each name opens a new incognito window on the user's screen. Without it the tab opens in the user's own Chrome window, signed in as them. "
+                + "Reuse one name per session, and close its pages with close_page when you're done."
+            props["isolatedContext"] = field
+            schema["properties"] = props
+            tools[i]["inputSchema"] = schema
         }
         result["tools"] = tools
         var r = r
@@ -145,7 +141,7 @@ final class Chrome {
         return r
     }
 
-        private func reply(_ c: NWConnection, _ status: Int, _ body: Data?) {
+    private func reply(_ c: NWConnection, _ status: Int, _ body: Data?) {
         let text = [200: "OK", 202: "Accepted", 400: "Bad Request", 405: "Method Not Allowed"][status] ?? "OK"
         var head = "HTTP/1.1 \(status) \(text)\r\nConnection: close\r\nContent-Length: \(body?.count ?? 0)\r\n"
         if body != nil { head += "Content-Type: application/json\r\n" }
@@ -193,7 +189,7 @@ final class Chrome {
         input = stdin.fileHandleForWriting
         let r = try await call("initialize", ["protocolVersion": "2025-06-18", "capabilities": [String: Any](), "clientInfo": ["name": "bit", "version": "1"]])
         hello = r["result"] as? [String: Any] ?? [:]
-        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab. Pages you open get a Comment button: the user can pick an element and write feedback, which reaches you as a message with the element and a screenshot."
+        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab. Pages you open get a Comment button: the user can pick an element and write feedback, which reaches you as a message with the element and a screenshot. Open pages as tabs in the user's own window; use new_page's isolatedContext only when you need separate cookies or logins, since each one is a new incognito window. Close pages you opened once you no longer need them; Bit also closes them an hour after you last used them."
         hello["instructions"] = [hello["instructions"] as? String, show].compactMap { $0 }.joined(separator: "\n\n")
         write(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
