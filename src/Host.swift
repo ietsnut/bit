@@ -491,7 +491,11 @@ final class Host {
         sessions[id]?.meta.ended = Date()
         sessions[id]?.meta.updated = Date()
         if let s = sessions[id], let last = s.items.last(where: { $0.kind == .text && !$0.text.isEmpty }) {
-            alert(s.meta.title, last.text, id, s.meta.agent)
+            // "On it" with subagents still working isn't news: the push waits until everything is done.
+            if s.meta.busy { held.insert(id) } else {
+                held.remove(id)
+                alert(s.meta.title, last.text, id, s.meta.agent)
+            }
         }
         if sessions[id]?.meta.agent == .antigravity { Task { await gravity() } }
         if let a = sessions[id]?.meta.ask {
@@ -575,6 +579,34 @@ final class Host {
     }
 
     // MARK: Alerts
+
+    /// Sessions whose turn ended while subagents still worked; they get their push once all is quiet.
+    private var held: Set<String> = []
+    private var releasing: Set<String> = []
+
+    /// Waits until the session has said nothing new for a few seconds (the agent often wraps up after its subagents),
+    /// then pushes its last reply. A new turn takes over: its own end pushes.
+    private func release(_ id: String) {
+        guard releasing.insert(id).inserted else { return }
+        Task {
+            defer { releasing.remove(id) }
+            var seen = ""
+            while true {
+                try? await Task.sleep(for: .seconds(4))
+                guard held.contains(id), let s = sessions[id] else { return }
+                if s.meta.running { held.remove(id); return }
+                if s.meta.busy { return }
+                let last = s.items.last { $0.kind == .text && !$0.text.isEmpty }?.text ?? ""
+                let now = "\(s.items.count):\(last.count)"
+                if now == seen {
+                    held.remove(id)
+                    if !last.isEmpty { alert(s.meta.title, last, id, s.meta.agent) }
+                    return
+                }
+                seen = now
+            }
+        }
+    }
 
     /// A push to the phones, and news for the orchestrator: said on a call that's going, or a reason to ring.
     private func alert(_ title: String, _ body: String, _ id: String, _ agent: Agent = .claude) {
@@ -1016,6 +1048,7 @@ final class Host {
                 sessions[id]!.meta.subagents = subs
                 list()
             }
+            if held.contains(id), !sessions[id]!.meta.busy { release(id) }
         case "session_info_update":
             if let title = u["title"] as? String, !title.isEmpty, titles[id] == nil || titles[id] == title {
                 sessions[id]!.meta.title = title
