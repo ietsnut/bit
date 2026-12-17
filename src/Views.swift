@@ -1708,17 +1708,18 @@ struct Prose: View {
     var fade: Fade? = nil
     var block = 0
     @State private var spots = LinkSpots()
-    @State private var over = false
 
     var body: some View {
         Prose.marked(text)
             .textRenderer(Fade.Renderer(fade: fade, block: block, spots: spots))
             .selectable()
             #if os(macOS)
+            // Selectable text sets the caret on every move, and pointerStyle can't override it;
+            // setting the hand just after it does.
             .onContinuousHover { phase in
-                if case .active(let at) = phase { over = spots.rects.contains { $0.contains(at) } } else { over = false }
+                guard case .active(let at) = phase, spots.rects.contains(where: { $0.contains(at) }) else { return }
+                DispatchQueue.main.async { NSCursor.pointingHand.set() }
             }
-            .pointerStyle(over ? .link : nil)
             #endif
     }
 
