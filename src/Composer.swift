@@ -191,7 +191,7 @@ struct Composer<Extra: View>: View {
             glyph("plus", Color.ink, 20)
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).hand()
         .menuIndicator(.hidden)
         .fixedSize()
         #else
@@ -209,7 +209,7 @@ struct Composer<Extra: View>: View {
             } label: {
                 glyph("xmark", Color.ink)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .help("Clear")
             .transition(.scale.combined(with: .opacity))
         }
@@ -229,7 +229,7 @@ struct Composer<Extra: View>: View {
             glyph(voice.on ? "mic.fill" : "mic", voice.on ? Color.danger : Color.ink)
                 .symbolEffect(.pulse, isActive: voice.on)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tap)
         .help("Dictate")
     }
 
@@ -237,7 +237,7 @@ struct Composer<Extra: View>: View {
     @ViewBuilder private var steering: some View {
         if let steer, running {
             Button(action: steer) { glyph("arrow.uturn.forward", Color.ink) }
-                .buttonStyle(.plain)
+                .buttonStyle(.tap)
                 .help("Send the queued messages now")
                 .transition(.scale.combined(with: .opacity))
         }
@@ -274,7 +274,7 @@ struct Composer<Extra: View>: View {
                 .background(ready ? Color.brand : busy ? Color.ink : Bit.compact ? Color.fill : Color.line, in: .circle)
                 .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tap)
         .disabled(!ready && !running)
         .keyboardShortcut(running && !ready ? KeyboardShortcut(.escape, modifiers: []) : KeyboardShortcut(.return, modifiers: .command))
     }
@@ -329,7 +329,7 @@ struct Suggestions: View {
                     .frame(height: Bit.compact ? 40 : 30)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tap)
             }
         }
         .padding(.vertical, Space.xs)
@@ -438,7 +438,7 @@ struct Chips: View {
                                     .padding(Space.xs)
                                     .contentShape(.rect)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.tap)
                         }
                 }
             }

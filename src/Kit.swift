@@ -33,6 +33,29 @@ struct Press: ButtonStyle {
             .opacity(configuration.isPressed ? 0.55 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+            .hand()
+    }
+}
+
+/// The plain style, with the pointing hand on the Mac.
+struct Tap: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(.plain).hand()
+    }
+}
+
+extension PrimitiveButtonStyle where Self == Tap {
+    static var tap: Tap { Tap() }
+}
+
+extension View {
+    /// On the Mac, the pointer turns into a pointing hand over things you can click.
+    func hand() -> some View {
+        #if os(macOS)
+        pointerStyle(.link)
+        #else
+        self
+        #endif
     }
 }
 

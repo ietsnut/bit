@@ -107,7 +107,7 @@ struct Icon: View {
                 .background(hover ? Color.fill : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tap)
         .onHover { hover = $0 }
         .help(help)
     }
@@ -201,7 +201,7 @@ struct Side: View {
                     }
                     .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .simultaneousGesture(TapGesture(count: 2).onEnded { rename() })
             .contextMenu {
                 Button("Rename") { rename() }
@@ -213,7 +213,7 @@ struct Side: View {
                         Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(Color.muted)
                             .frame(width: 26, height: 26).contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.tap)
                     .help("Delete")
                     .padding(.trailing, 4)
                 }
@@ -254,12 +254,12 @@ extension Root {
 
     private func pill(_ icon: String, _ color: Color = Color.ink, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { glyph(icon, color, 18).frame(width: 48, height: 48).contentShape(.rect) }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
     }
 
     private func circle(_ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { glyph(icon, Color.ink, 18).frame(width: 48, height: 48) }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .glassEffect(.regular.interactive(), in: .circle)
     }
 }
@@ -304,7 +304,7 @@ struct NewSheet: View {
                         .background(agent == a ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.tap)
                 }
             }
             .padding(3)
@@ -342,7 +342,7 @@ struct NewSheet: View {
                                 .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(agent == a ? Color.brand : .clear, lineWidth: 2))
                                 .contentShape(.rect)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.tap)
                         }
                     }
                     .listRowInsets(EdgeInsets(top: Space.s, leading: Space.s, bottom: Space.s, trailing: Space.s))
@@ -396,7 +396,7 @@ struct NewSheet: View {
                 .background(hover ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .onHover { hover = $0 }
         }
     }
@@ -533,7 +533,7 @@ struct SubsFloat: View {
             Button { open.toggle() } label: {
                 SubsButton(list: list).padding(.horizontal, 14).frame(height: 36).contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .help("Subagents")
             .glassEffect(.regular.interactive(), in: .capsule)
             .transition(.scale.combined(with: .opacity))
@@ -711,7 +711,7 @@ struct Group: View {
             .foregroundStyle(Color.faint)
             .textCase(nil)
             .padding(.top, Space.s)
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
         }
     }
 }
@@ -845,7 +845,7 @@ struct Chat: View {
                         .frame(width: compact ? 48 : 34, height: compact ? 48 : 34)
                         .contentShape(.circle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tap)
                 #if os(iOS)
                 .glassEffect(.regular.interactive(), in: .circle)
                 #else
@@ -897,7 +897,7 @@ struct Chat: View {
                 .frame(maxWidth: runningSubs(meta).isEmpty ? 270 : 200, alignment: .leading)
                 .fixedSize()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tap)
             }
             .sharedBackgroundVisibility(.hidden)
             // Only while subagents run.
@@ -1056,7 +1056,7 @@ struct Models: View {
                 .contentShape(.rect)
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).hand()
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Model")
@@ -1174,7 +1174,7 @@ struct Viewer: View {
                     .frame(width: 48, height: 48)
                     .background(.regularMaterial, in: .circle)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tap)
             .padding(Space.l)
             .keyboardShortcut(.cancelAction)
         }
@@ -1281,7 +1281,7 @@ struct AskCard: View {
                             .padding(.vertical, 10)
                             .contentShape(.rect)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.tap)
                     }
                 }
             case .text, .number:
@@ -1335,7 +1335,7 @@ private extension View {
         #if os(iOS)
         buttonStyle(.glassProminent).tint(Color.brand)
         #else
-        buttonStyle(.borderedProminent).tint(Color.brand)
+        buttonStyle(.borderedProminent).tint(Color.brand).hand()
         #endif
     }
 
@@ -1343,7 +1343,7 @@ private extension View {
         #if os(iOS)
         buttonStyle(.glass).foregroundStyle(Color.ink)
         #else
-        buttonStyle(.bordered).tint(Color.ink)
+        buttonStyle(.bordered).tint(Color.ink).hand()
         #endif
     }
 }
