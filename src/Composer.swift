@@ -28,6 +28,8 @@ struct Composer<Extra: View>: View {
     @State private var source: Source?
     @State private var error: String?
     @State private var voice = Voice()
+    /// Sending waits for dictation to finish its last words.
+    @State private var finishing = false
     #if os(macOS)
     @State private var monitor: Any?
     #endif
@@ -56,7 +58,7 @@ struct Composer<Extra: View>: View {
                     .padding(.horizontal, Space.s)
                     .padding(.top, compact ? 0 : Space.s)
                     #if os(macOS)
-                    .onSubmit(send)
+                    .onSubmit(submit)
                     // No system suggestion panel or Writing Tools popping up under the field.
                     .autocorrectionDisabled()
                     .writingToolsBehavior(.disabled)
@@ -241,18 +243,33 @@ struct Composer<Extra: View>: View {
         }
     }
 
+    /// Sends, first letting dictation finish so the last words make it in.
+    private func submit() {
+        guard voice.on else { return send() }
+        guard !finishing else { return }
+        finishing = true
+        Task {
+            await voice.finish()
+            finishing = false
+            send()
+        }
+    }
+
     private var button: some View {
         Button {
-            if running && !ready { stop() } else {
-                voice.stop()
-                send()
-            }
+            if running && !ready { stop() } else { submit() }
         } label: {
             let busy = running && !ready
-            Image(systemName: busy ? "stop.fill" : "arrow.up")
-                .font(.system(size: compact ? 16 : 13, weight: .bold))
-                .imageScale(busy ? .small : .medium)
-                .foregroundStyle(busy ? Color.surface : ready ? Color.white : Color.muted)
+            SwiftUI.Group {
+                if finishing {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: busy ? "stop.fill" : "arrow.up")
+                        .font(.system(size: compact ? 16 : 13, weight: .bold))
+                        .imageScale(busy ? .small : .medium)
+                        .foregroundStyle(busy ? Color.surface : ready ? Color.white : Color.muted)
+                }
+            }
                 .frame(width: compact ? 36 : 28, height: compact ? 36 : 28)
                 .background(ready ? Color.brand : busy ? Color.ink : Bit.compact ? Color.fill : Color.line, in: .circle)
                 .contentTransition(.symbolEffect(.replace))

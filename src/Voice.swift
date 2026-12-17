@@ -85,6 +85,25 @@ final class Voice {
         }
     }
 
+    /// Stops listening but lets the transcriber finish the words it's still working on, for at most a few seconds.
+    func finish() async {
+        guard on, let analyzer else { return stop() }
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        input?.finish()
+        input = nil
+        let reading = reading
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self?.stop() }
+        }
+        try? await analyzer.finalizeAndFinishThroughEndOfInput()
+        await reading?.value
+        timeout.cancel()
+        stop()
+    }
+
     func stop() {
         guard on || engine != nil else { return }
         on = false
