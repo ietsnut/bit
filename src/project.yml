@@ -1,6 +1,7 @@
 name: Bit
 options:
   bundleIdPrefix: com.mulholland
+  defaultConfig: Release
   deploymentTarget:
     iOS: "26.0"
     macOS: "26.0"
@@ -20,6 +21,18 @@ packages:
   WebRTC:
     url: https://github.com/stasel/WebRTC
     from: "159.0.0"
+# Always Release, on the iPhone and the Mac, whether run from Xcode or xcodebuild.
+schemes:
+  Bit:
+    build: { targets: { Bit: all } }
+    run: { config: Release }
+    profile: { config: Release }
+    archive: { config: Release }
+  BitMac:
+    build: { targets: { BitMac: all } }
+    run: { config: Release }
+    profile: { config: Release }
+    archive: { config: Release }
 targets:
   Bit:
     type: application
