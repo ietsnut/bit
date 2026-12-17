@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 #if os(iOS)
+import UserNotifications
 import WidgetKit
 #endif
 
@@ -182,11 +183,39 @@ final class Store {
 
     func open(_ id: String) {
         showing = id
+        tidy()
         if items[id] == nil, let data = try? Data(contentsOf: Store.file(id)), let k = try? PropertyListDecoder().decode(Kept.self, from: data) {
             items[id] = k.items
             marks[id] = (k.epoch, k.rev)
         }
         send(.open(id: id, epoch: marks[id]?.epoch, rev: marks[id]?.rev ?? 0))
+    }
+
+    /// Clears notifications that have been read: the chat on screen's, and any read since on another device.
+    func tidy() {
+        #if os(iOS)
+        let seen = Dictionary(metas.compactMap { m in m.read.map { (m.id, $0) } }, uniquingKeysWith: max)
+        let showing = showing
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { list in
+            let ids = list.filter { n in
+                let id = n.request.content.userInfo["session"] as? String ?? n.request.content.threadIdentifier
+                return id == showing || seen[id].map { n.date <= $0 } == true
+            }.map(\.request.identifier)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+        #endif
+    }
+
+    /// A soft ping when an agent finishes or asks something, while Bit is in front.
+    private func ping(_ before: Meta?, _ after: Meta) {
+        guard let before, (before.busy && !after.busy) || (before.ask == nil && after.ask != nil) else { return }
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .active else { return }
+        #else
+        guard NSApp.isActive else { return }
+        #endif
+        Sound.ping.play()
     }
 
     /// Something didn't line up; get the whole chat again.
@@ -237,9 +266,13 @@ final class Store {
             self.mac = mac
             for id in items.keys where !metas.contains(where: { $0.id == id }) { items[id] = nil }
             save()
+            tidy()
         case .meta(let meta):
+            let before = metas.first { $0.id == meta.id }
             upsert(meta)
             save()
+            ping(before, meta)
+            if before?.read != meta.read { tidy() }
         case .removed(let id):
             metas.removeAll { $0.id == id }
             forget(id)

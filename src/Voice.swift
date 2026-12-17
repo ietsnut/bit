@@ -41,6 +41,9 @@ final class Voice {
             let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
 
             #if os(iOS)
+            // Taking the microphone silences other sounds; let the start tone finish first.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard on else { return }
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement, options: .duckOthers)
             try session.setActive(true, options: .notifyOthersOnDeactivation)

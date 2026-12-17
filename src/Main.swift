@@ -55,7 +55,12 @@ struct BitApp: App {
     private var content: some View {
             Root()
                 .themed()
-                .onChange(of: phase) { if phase == .active { Store.shared.wake() } }
+                .onChange(of: phase) {
+                    if phase == .active {
+                        Store.shared.wake()
+                        Store.shared.tidy()
+                    }
+                }
                 .onOpenURL { Store.shared.pair($0.absoluteString) }
                 #if os(iOS)
                 // Calling Bit again from Recents or the lock screen.

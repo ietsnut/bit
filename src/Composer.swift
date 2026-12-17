@@ -215,7 +215,11 @@ struct Composer<Extra: View>: View {
 
     @ViewBuilder private var mic: some View {
         Button {
-            if voice.on { voice.stop() } else {
+            if voice.on {
+                voice.stop()
+                Sound.off.play()
+            } else {
+                Sound.on.play()
                 let before = draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") ? draft : draft + " "
                 Task { await voice.start { draft = before + $0 } failed: { error = $0 } }
             }

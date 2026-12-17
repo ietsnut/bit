@@ -1020,6 +1020,7 @@ struct Chat: View {
             store.keep([], key)
         }
         follow()
+        Sound.sent.play()
         if let id {
             store.send(.send(id: id, text: t, files: f))
         } else {
