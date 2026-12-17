@@ -230,6 +230,9 @@ final class Host {
     /// A session's title, for the comment button on its Chrome tabs.
     func title(_ id: String) -> String? { sessions[id]?.meta.title }
 
+    /// Whether a session's turn is still going; nil once the session is gone.
+    func busy(_ id: String) -> Bool? { sessions[id]?.meta.busy }
+
     private var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
 
     /// Project folders, newest first; scanned on refresh rather than every time something changes.

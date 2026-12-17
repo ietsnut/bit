@@ -26,6 +26,10 @@ final class Chrome {
     /// and what you write there goes to that session.
     private var links: [Int: String] = [:]
     private var polling: Task<Void, Never>?
+    /// Tabs agents opened, with the session and when it last used each. They close an hour after the session
+    /// last touched them, once its turn is over, or as soon as the session is gone, so they don't pile up.
+    private var opened: [Int: (session: String, used: Date)] = [:]
+    private var sweeping: Task<Void, Never>?
 
     func start() {
         guard listener == nil else { return }
@@ -154,6 +158,8 @@ final class Chrome {
                 guard let self else { return }
                 self.input = nil
                 self.ready = nil
+                // A new server numbers pages afresh; never close a tab by an old number.
+                self.opened = [:]
                 let w = self.waiting
                 self.waiting = [:]
                 for c in w.values { c.resume(throwing: Conn.Failure("it stopped")) }
@@ -204,9 +210,30 @@ final class Chrome {
                 page = Chrome.selected(l)
             }
         }
-        guard let page, links[page] != session else { return }
+        guard let page else { return }
+        if tool == "new_page" { opened[page] = (session, .now) } else if opened[page] != nil { opened[page]!.used = .now }
+        sweep()
+        guard links[page] != session else { return }
         links[page] = session
         poll()
+    }
+
+    /// Every few minutes, closes the tabs agents opened and have left alone.
+    private func sweep() {
+        guard sweeping == nil else { return }
+        sweeping = Task {
+            while !opened.isEmpty {
+                try? await Task.sleep(for: .seconds(300))
+                for (page, o) in opened {
+                    let busy = Host.shared?.busy(o.session)
+                    guard busy == nil || (busy == false && o.used < .now - 3600) else { continue }
+                    opened[page] = nil
+                    links[page] = nil
+                    _ = try? await call("tools/call", ["name": "close_page", "arguments": ["pageId": page]])
+                }
+            }
+            sweeping = nil
+        }
     }
 
     private static func text(_ r: [String: Any]) -> String {
