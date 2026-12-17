@@ -234,7 +234,7 @@ final class Chrome {
         guard let title = Host.shared?.title(session) else { links[page] = nil; return }
         // Usually just collect (a few bytes); the whole script only when the button isn't there yet.
         var r = try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "waitForStableDom": false,
-            "function": "() => window.__bit?.host?.isConnected ? window.__bit.out.splice(0) : null"]])
+            "function": "() => window.__bit?.host?.isConnected && window.__bit.v === \(Chrome.version) ? window.__bit.out.splice(0) : null"]])
         if r != nil, Chrome.text(r!).contains("```json\nnull\n```") { r = nil }
         if r == nil { r = await inject(page, title) }
         guard let r else { return }
@@ -250,7 +250,7 @@ final class Chrome {
 
     private func inject(_ page: Int, _ title: String) async -> [String: Any]? {
         let label = (try? JSONSerialization.data(withJSONObject: [title], options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
-        let js = Chrome.script.replacingOccurrences(of: "LABEL", with: "\(label)[0]")
+        let js = Chrome.script.replacingOccurrences(of: "LABEL", with: "\(label)[0]").replacingOccurrences(of: "VERSION", with: "\(Chrome.version)")
         return try? await call("tools/call", ["name": "evaluate_script", "arguments": ["pageId": page, "function": js]])
     }
 
@@ -278,11 +278,15 @@ final class Chrome {
 
     /// Runs in the tab: a Comment button (in its own shadow DOM, so the page's styles don't reach it), an element
     /// picker and a text box. Sent comments wait in `window.__bit.out` until the host collects them.
+    /// Changes whenever the script does, so a tab with an older button gets the new one.
+    private static let version = script.utf8.reduce(5381) { ($0 &* 33 &+ Int($1)) & 0xFFFFFFF }
+
     private static let script = #"""
     () => {
       let b = window.__bit;
-      if (!b || !b.host.isConnected) {
-        b = window.__bit = { out: [], label: '' };
+      if (!b || !b.host.isConnected || b.v !== VERSION) {
+        b?.host?.remove();
+        b = window.__bit = { out: b?.out ?? [], label: '', v: VERSION };
         const host = b.host = document.createElement('div');
         host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:16px;bottom:16px';
         const root = host.attachShadow({ mode: 'open' });
