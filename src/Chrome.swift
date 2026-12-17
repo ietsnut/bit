@@ -30,6 +30,8 @@ final class Chrome {
     /// last touched them, once its turn is over, or as soon as the session is gone, so they don't pile up.
     private var opened: [Int: (session: String, used: Date)] = [:]
     private var sweeping: Task<Void, Never>?
+    /// Tabs an agent brought to the front to show you; those stay open until you close them.
+    private var shown: Set<Int> = []
 
     func start() {
         guard listener == nil else { return }
@@ -109,6 +111,7 @@ final class Chrome {
                 // Showing you a tab: Chrome brings the tab forward, and Chrome itself comes in front of other apps.
                 if let p = m["params"] as? [String: Any], p["name"] as? String == "select_page",
                    (p["arguments"] as? [String: Any])?["bringToFront"] as? Bool == true, r["error"] == nil {
+                    if let page = (p["arguments"] as? [String: Any])?["pageId"] as? Int { shown.insert(page) }
                     // `open`, not NSWorkspace: AppKit would make the headless host show up in the Dock.
                     let p = Process()
                     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -180,6 +183,7 @@ final class Chrome {
                 self.ready = nil
                 // A new server numbers pages afresh; never close a tab by an old number.
                 self.opened = [:]
+                self.shown = []
                 let w = self.waiting
                 self.waiting = [:]
                 for c in w.values { c.resume(throwing: Conn.Failure("it stopped")) }
@@ -189,7 +193,7 @@ final class Chrome {
         input = stdin.fileHandleForWriting
         let r = try await call("initialize", ["protocolVersion": "2025-06-18", "capabilities": [String: Any](), "clientInfo": ["name": "bit", "version": "1"]])
         hello = r["result"] as? [String: Any] ?? [:]
-        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab. Pages you open get a Comment button: the user can pick an element and write feedback, which reaches you as a message with the element and a screenshot. Open pages as tabs in the user's own window; use new_page's isolatedContext only when you need separate cookies or logins, since each one is a new incognito window. Close pages you opened once you no longer need them; Bit also closes them an hour after you last used them."
+        let show = "To show the user something in Chrome, open or find the page, then call select_page with bringToFront: true; Chrome comes to the front on their Mac with that tab. Pages you open get a Comment button: the user can pick an element and write feedback, which reaches you as a message with the element and a screenshot. Open pages as tabs in the user's own window; use new_page's isolatedContext only when you need separate cookies or logins, since each one is a new incognito window. When you're done with a page you opened, do one of two things: if it shows the user something they should see, leave it open and bring it to the front with select_page (bringToFront: true), and tell them; otherwise close it with close_page. Tabs you bring to the front stay open for the user; Bit closes the others an hour after you last used them."
         hello["instructions"] = [hello["instructions"] as? String, show].compactMap { $0 }.joined(separator: "\n\n")
         write(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
@@ -244,7 +248,7 @@ final class Chrome {
         sweeping = Task {
             while !opened.isEmpty {
                 try? await Task.sleep(for: .seconds(300))
-                for (page, o) in opened {
+                for (page, o) in opened where !shown.contains(page) {
                     let busy = Host.shared?.busy(o.session)
                     guard busy == nil || (busy == false && o.used < .now - 3600) else { continue }
                     opened[page] = nil
