@@ -318,11 +318,7 @@ final class Chrome {
         let text = """
         \(s("text"))
 
-        On \(s("title")) (\(s("url"))), Chrome page \(page); the element I picked is outlined in the screenshot:
-        `\(s("selector"))`
-        ```html
-        \(s("html"))
-        ```
+        On \(s("title")) (\(s("url"))), Chrome page \(page): the \(s("about")) outlined in the screenshot, `\(s("selector"))`.
         """
         Host.shared?.handle(.send(id: session, text: text, files: files))
     }
@@ -385,6 +381,11 @@ final class Chrome {
           }
           return parts.join(' > ');
         };
+        // A few words for the element, like `button "Save changes"`, instead of its HTML.
+        const about = (e) => {
+          const label = (e.getAttribute('aria-label') || e.getAttribute('alt') || e.getAttribute('placeholder') || e.innerText || e.value || '').trim().replace(/\s+/g, ' ');
+          return e.localName + (label ? ' "' + (label.length > 80 ? label.slice(0, 80) + '…' : label) + '"' : '');
+        };
         button.addEventListener('click', () => {
           if (sending) return;
           if (picking || el) return reset();
@@ -430,7 +431,7 @@ final class Chrome {
           e.preventDefault();
           const text = area.value.trim();
           if (!text || !el) return;
-          b.out.push({ text, selector: selector(el), html: el.outerHTML.slice(0, 1500), url: location.href, title: document.title });
+          b.out.push({ text, selector: selector(el), about: about(el), url: location.href, title: document.title });
           const sent = el;
           box.style.display = 'none'; area.value = ''; el = null;
           place(sent);
