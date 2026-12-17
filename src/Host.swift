@@ -377,6 +377,28 @@ final class Host {
         }
     }
 
+    /// Each Claude session's MCP config as of when it loaded.
+    private var mcpSeen: [String: String] = [:]
+
+    /// The MCP servers Claude Code would load for a folder: yours, the project's in ~/.claude.json, and its .mcp.json.
+    private static func mcpConfig(_ dir: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        func json(_ url: URL) -> [String: Any]? { (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+        let user = json(home.appending(path: ".claude.json"))
+        let parts: [Any] = [user?["mcpServers"] ?? NSNull(),
+                            ((user?["projects"] as? [String: Any])?[dir] as? [String: Any])?["mcpServers"] ?? NSNull(),
+                            json(URL(filePath: dir).appending(path: ".mcp.json")) ?? NSNull()]
+        return (try? JSONSerialization.data(withJSONObject: parts, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    /// Closes the session in the agent and loads it again, so it starts with the MCP servers configured now.
+    private func reload(_ id: String) async {
+        guard let s = sessions[id], s.loaded, !s.meta.running else { return }
+        _ = try? await conns[s.meta.agent]!.call("session/close", ["sessionId": s.native])
+        sessions[id]?.loaded = false
+        await open(id)
+    }
+
     private func load(_ id: String) async {
         guard let s = sessions[id] else { return }
         if !s.loaded {
@@ -385,6 +407,7 @@ final class Host {
             loading.insert(id)
             do {
                 let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id)])
+                if s.meta.agent == .claude { mcpSeen[id] = Host.mcpConfig(s.meta.dir) }
                 sessions[id]?.meta.settings = Host.settings(r)
                 remember(s.meta.agent, Host.settings(r))
                 await free(s.meta.agent, s.native, r)
@@ -472,6 +495,13 @@ final class Host {
             list()
             return
         }
+        // MCP servers load when a session starts; if yours changed since, reload it first so it has them.
+        if s.meta.agent == .claude {
+            let now = Host.mcpConfig(s.meta.dir)
+            if let seen = mcpSeen[id], seen != now { await reload(id) }
+            mcpSeen[id] = now
+        }
+        guard let s = sessions[id], !s.native.isEmpty else { return }
         let (blocks, shown) = Host.content(text, files)
         add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown)))
         sessions[id]!.meta.running = true
