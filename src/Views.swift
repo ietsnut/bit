@@ -1190,6 +1190,12 @@ struct Viewer: View {
 
 // MARK: Asks
 
+extension VerticalAlignment {
+    /// The middle of an option's title, so its selection circle lines up with it.
+    private enum OptionTitle: AlignmentID { static func defaultValue(in d: ViewDimensions) -> CGFloat { d[VerticalAlignment.center] } }
+    static let optionTitle = VerticalAlignment(OptionTitle.self)
+}
+
 /// An agent's question: pick options, type an answer, or open a link, then send or skip.
 struct AskCard: View {
     let session: String
@@ -1263,14 +1269,17 @@ struct AskCard: View {
                     ForEach(f.options, id: \.self) { o in
                         let on = values[f.key, default: []].contains(o.value)
                         Button { pick(f, o.value) } label: {
-                            HStack(alignment: o.about == nil ? .center : .firstTextBaseline, spacing: Space.m) {
+                            HStack(alignment: .optionTitle, spacing: Space.m) {
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                     .font(.system(size: 21))
                                     .foregroundStyle(on ? Color.brand : Color.faint.opacity(0.6))
                                     .contentTransition(.symbolEffect(.replace))
-                                    .frame(width: 24)
+                                    .frame(width: 24, alignment: .leading)
+                                    .alignmentGuide(.optionTitle) { $0[VerticalAlignment.center] }
                                 VStack(alignment: .leading, spacing: 2) {
+                                    // The circle centres on the title, not on the title and its description together.
                                     Text(o.title).foregroundStyle(Color.ink)
+                                        .alignmentGuide(.optionTitle) { $0[VerticalAlignment.center] }
                                     if let about = o.about { Text(about).font(.footnote).foregroundStyle(Color.faint).lineLimit(2) }
                                 }
                                 Spacer(minLength: 0)
@@ -1285,7 +1294,7 @@ struct AskCard: View {
             case .text, .number:
                 HStack(spacing: Space.m) {
                     if choices > 0 {
-                        Image(systemName: "pencil").font(.system(size: 17)).foregroundStyle(Color.faint).frame(width: 24)
+                        Image(systemName: "pencil").font(.system(size: 17)).foregroundStyle(Color.faint).frame(width: 24, alignment: .leading)
                     }
                     TextField("", text: text(f), prompt: Text(f.kind == .text && choices > 0 ? "Other answer" : (f.about ?? f.title)).foregroundStyle(Color.faint), axis: .vertical)
                         .textFieldStyle(.plain)
