@@ -151,6 +151,15 @@ struct Sub: Codable, Equatable, Identifiable {
     var ended: Date?
 }
 
+/// A file or folder on the Mac's Desktop, as the phone's file browser lists it.
+struct DeskItem: Codable, Equatable, Hashable, Identifiable {
+    var name: String
+    var folder: Bool
+    var size: Int64?
+    var modified: Date?
+    var id: String { name }
+}
+
 /// One command in the terminal and what it printed.
 struct Run: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
@@ -210,6 +219,14 @@ enum Message: Codable {
     /// Asking for an image by its hash, and the image.
     case fetch(ref: String)
     case blob(ref: String, data: Data)
+    /// The file browser, which sees only the Desktop (paths are relative to it): a folder's contents, nil when it
+    /// can't be read; a file going down or up in pieces, and the end of either; or why it failed.
+    case browse(path: String)
+    case listing(path: String, entries: [DeskItem]?)
+    case download(id: String, path: String)
+    case upload(id: String, path: String, offset: Int, total: Int, data: Data)
+    case piece(id: String, offset: Int, total: Int, data: Data)
+    case failed(id: String, reason: String)
 }
 
 enum Relay {

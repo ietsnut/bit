@@ -115,6 +115,12 @@ final class Host {
             Task { await open(id, epoch, rev) }
         case .fetch(let ref):
             if let data = Blobs.load(ref) { emit(.blob(ref: ref, data: data)) }
+        case .browse(let path):
+            emit(.listing(path: path, entries: Desk.list(path)))
+        case .download(let id, let path):
+            Desk.send(id, path) { [weak self] in self?.emit($0) }
+        case .upload(let id, let path, let offset, let total, let data):
+            Desk.receive(id, path, offset, total, data) { [weak self] in self?.emit($0) }
         case .read(let id):
             mark(id)
         case .steer(let id):
@@ -238,7 +244,7 @@ final class Host {
     nonisolated private static func scan() -> [String] {
         let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
         var out: [(String, Date)] = []
-        for root in ["Desktop", "Developer", "code", "src"].map({ home.appending(path: $0) }) {
+        for root in ["Desktop"].map({ home.appending(path: $0) }) {
             for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: .skipsHiddenFiles)) ?? [] {
                 let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
                 if v?.isDirectory == true, url.pathExtension.isEmpty { out.append((url.path, v?.contentModificationDate ?? .distantPast)) }
@@ -251,8 +257,10 @@ final class Host {
     private var dirs: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var used = Set<String>(), recent: [String] = []
-        for m in metas where used.insert(m.dir).inserted { recent.append(m.dir) }
-        return recent + folders.filter { used.insert($0).inserted } + [home].filter { !used.contains($0) }
+        // Only Desktop folders: agents make worktrees and scratch copies elsewhere, which aren't projects.
+        let desktop = home + "/Desktop/"
+        for m in metas where m.dir.hasPrefix(desktop) && used.insert(m.dir).inserted { recent.append(m.dir) }
+        return recent + folders.filter { used.insert($0).inserted }
     }
 
     /// Something about the sessions changed; the next flush sends whichever metas differ.

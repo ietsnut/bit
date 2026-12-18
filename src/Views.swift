@@ -29,7 +29,9 @@ struct Root: View {
                 Sessions { path.append($0) }
                     .toolbar(.hidden, for: .navigationBar)
                     .navigationDestination(for: String.self) { id in
-                        if id == Terminal.id { Terminal() } else { Chat(pick: id) { path = [$0] } }
+                        if id == Terminal.id { Terminal() }
+                        else if id.hasPrefix(Files.prefix) { Files(path: String(id.dropFirst(Files.prefix.count))) { path.append($0) } }
+                        else { Chat(pick: id) { path = [$0] } }
                     }
                     .safeAreaBar(edge: .bottom) { bar }
             }
@@ -240,6 +242,7 @@ extension Root {
                 // One glass capsule for the actions, like the system's grouped toolbar buttons.
                 HStack(spacing: 0) {
                     pill("apple.terminal") { path.append(Terminal.id) }
+                    pill("folder") { path.append(Files.prefix) }
                     pill("gauge.with.dots.needle.33percent") { usage = true }
                     pill("plus") { creating = true }
                 }

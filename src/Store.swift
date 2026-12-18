@@ -29,6 +29,12 @@ final class Store {
     var runs: [Run] = []
     var terminalDir = "~"
     var terminalRunning: Bool { runs.last.map { !$0.done } ?? false }
+    #if os(iOS)
+    /// The file browser: each folder's contents as last listed (nil inside when it couldn't be read), and transfers by id.
+    var listings: [String: [DeskItem]?] = [:]
+    var transfers: [String: Transfer] = [:]
+    var uploads: Set<String> = []
+    #endif
 
     /// Unsent attachments per session, kept like drafts, as files: they can be large.
     func attachments(_ key: String) -> [File] {
@@ -334,6 +340,15 @@ final class Store {
             keep(id)
         case .blob(let ref, let data):
             Pictures.shared.arrived(ref, data)
+        #if os(iOS)
+        case .listing(let path, let entries):
+            listings[path] = .some(entries)
+        case .piece(let id, let offset, let total, let data):
+            arrived(id, offset, total, data)
+        case .failed(let id, let reason):
+            transfers[id]?.error = reason
+            uploads.remove(id)
+        #endif
         default: break
         }
     }
