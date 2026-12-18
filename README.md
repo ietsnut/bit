@@ -4,7 +4,7 @@
 
 Claude Code, Codex and Antigravity in one app, on your Mac and iPhone.
 
-A background host on your Mac runs the agents over [ACP](https://agentclientprotocol.com); the Mac and iPhone apps are views of it. Agents can use your screen and your signed-in Chrome, and you can call Bit to talk through your sessions by voice.
+A background host on your Mac runs the agents over [ACP](https://agentclientprotocol.com); the Mac and iPhone apps are views of it. Agents can use your screen and your signed-in Chrome, and the iPhone has a terminal on your Mac.
 
 ## Build
 
@@ -21,5 +21,5 @@ Set your own team and bundle IDs in `src/project.yml`, deploy `relay/` with `npx
 
 Optional, in `~/Library/Application Support/Bit/` on the Mac:
 
-- `openai`: an OpenAI API key, for voice calls.
+- `openai`: an OpenAI API key, for short notification summaries.
 - `apns`: `<team id>/<key id>/<base64 .p8>`, for push notifications.

@@ -17,10 +17,6 @@ settings:
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-packages:
-  WebRTC:
-    url: https://github.com/stasel/WebRTC
-    from: "159.0.0"
 # Always Release, on the iPhone and the Mac, whether run from Xcode or xcodebuild.
 schemes:
   Bit:
@@ -43,7 +39,6 @@ targets:
     dependencies:
       - target: BitWidget
       - target: BitNotify
-      - package: WebRTC
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -56,21 +51,19 @@ targets:
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Scan the code on your Mac to pair, or take a photo to send.
-        NSMicrophoneUsageDescription: Dictate messages and talk to Bit on calls.
+        NSMicrophoneUsageDescription: Dictate messages.
         NSSpeechRecognitionUsageDescription: Dictate messages.
-        UIBackgroundModes: [audio, voip]
         CFBundleURLTypes:
           - CFBundleURLName: com.mulholland.bit
             CFBundleURLSchemes: [bit]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSUserActivityTypes: [INSendMessageIntent, INStartCallIntent]
+        NSUserActivityTypes: [INSendMessageIntent]
   BitMac:
     type: application
     platform: macOS
     dependencies:
-      - package: WebRTC
       - target: BitDesktop
         embed: true
         copy:
@@ -93,7 +86,7 @@ targets:
         CFBundleDisplayName: Bit
         LSApplicationCategoryType: public.app-category.developer-tools
         NSScreenCaptureUsageDescription: Agents look at your screen when you ask them to use this Mac.
-        NSMicrophoneUsageDescription: Dictate messages and talk to Bit on calls.
+        NSMicrophoneUsageDescription: Dictate messages.
   BitDesktop:
     type: tool
     platform: macOS

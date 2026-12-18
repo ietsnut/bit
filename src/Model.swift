@@ -151,6 +151,15 @@ struct Sub: Codable, Equatable, Identifiable {
     var ended: Date?
 }
 
+/// One command in the terminal and what it printed.
+struct Run: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var command: String
+    var output = ""
+    var done = false
+    var code: Int32?
+}
+
 /// Everything the Mac and its phones say to each other. The Mac sends changes, not snapshots: one session's meta,
 /// one item, or the characters appended to a streaming item. Devices keep their own copy and catch up by revision.
 enum Message: Codable {
@@ -171,13 +180,18 @@ enum Message: Codable {
     /// Picks a setting for a session, or with no id for the agent's new sessions. Either way it becomes the agent's default.
     case config(id: String?, agent: Agent, setting: String, value: String)
     case defaults(agent: Agent, settings: [Setting])
-    /// A voice call with the orchestrator. The device offers a WebRTC connection, the Mac creates the call with OpenAI
-    /// and hands back the answer; audio then flows straight between the device and OpenAI.
-    case offer(sdp: String)
-    case answered(sdp: String)
-    case hangup
-    /// Where the call is: `connecting`, `live`, or nil once it's over.
-    case calling(state: String?)
+    /// A terminal on the Mac: a line to run, or to type into the command that's running.
+    case run(line: String)
+    /// Stops the running command.
+    case interrupt
+    case clear
+    /// The whole terminal: its commands and what they printed, and the folder it's in now.
+    case terminal(runs: [Run], dir: String)
+    case started(Run)
+    /// Text a command printed since the last.
+    case printed(id: String, text: String)
+    /// A command finished: its exit code (nil when stopped), and the folder the shell is in after it.
+    case ended(id: String, code: Int32?, dir: String)
     case device(token: String, sandbox: Bool)
     case sessions(metas: [Meta], dirs: [String], mac: String)
     case meta(Meta)

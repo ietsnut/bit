@@ -29,7 +29,7 @@ struct Root: View {
                 Sessions { path.append($0) }
                     .toolbar(.hidden, for: .navigationBar)
                     .navigationDestination(for: String.self) { id in
-                        Chat(pick: id) { path = [$0] }
+                        if id == Terminal.id { Terminal() } else { Chat(pick: id) { path = [$0] } }
                     }
                     .safeAreaBar(edge: .bottom) { bar }
             }
@@ -81,7 +81,6 @@ extension Root {
     /// The app's actions, at the top of the sidebar across from the window buttons.
     var actions: some View {
         HStack(spacing: 2) {
-            Icon(name: Talk.shared.state == nil ? "phone" : "phone.down.fill", help: Talk.shared.state == nil ? "Call Bit" : "Hang up") { Talk.shared.call() }
             Icon(name: "square.and.pencil", help: "New session") { creating = true }.keyboardShortcut("n")
             Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage = true }
             Icon(name: "qrcode", help: "Pair iPhone") { code = true }
@@ -240,7 +239,7 @@ extension Root {
                 Spacer()
                 // One glass capsule for the actions, like the system's grouped toolbar buttons.
                 HStack(spacing: 0) {
-                    pill(Talk.shared.state == nil ? "phone" : "phone.down.fill", Talk.shared.state == nil ? Color.ink : Color.danger) { Dial.shared.call() }
+                    pill("apple.terminal") { path.append(Terminal.id) }
                     pill("gauge.with.dots.needle.33percent") { usage = true }
                     pill("plus") { creating = true }
                 }

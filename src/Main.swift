@@ -62,10 +62,6 @@ struct BitApp: App {
                     }
                 }
                 .onOpenURL { Store.shared.pair($0.absoluteString) }
-                #if os(iOS)
-                // Calling Bit again from Recents or the lock screen.
-                .onContinueUserActivity("INStartCallIntent") { _ in Dial.shared.call() }
-                #endif
     }
 }
 
@@ -74,7 +70,6 @@ struct BitApp: App {
 final class Phone: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        _ = Dial.shared
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
             if ok { DispatchQueue.main.async { app.registerForRemoteNotifications() } }
         }

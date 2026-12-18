@@ -54,7 +54,7 @@ final class Host {
     private let local: Local
     private var seen: [String: Date] = [:]
     private let conns: [Agent: Conn]
-    private var call: Call!
+    private let shell = Shell()
 
     init(key: SymmetricKey) {
         self.key = key
@@ -67,8 +67,7 @@ final class Host {
             conn.onAsk = { [weak self] p, reply in self?.ask(agent, p, reply) ?? reply(["action": "cancel"]) }
             conn.onExit = { [weak self] in self?.exited(agent) }
         }
-        call = Call(tool: { [weak self] name, args in await self?.tool(name, args) ?? "{}" }, rundown: { [weak self] in self?.rundown() ?? "" })
-        call.emit = { [weak self] m in self?.emit(m) }
+        shell.emit = { [weak self] m in self?.emit(m) }
         listeners.append { [weak self] m in self?.relay(m) }
         listeners.append { [weak self] m in self?.local.send(m) }
         local.onMessage = { [weak self] e in self?.remote(e) }
@@ -110,7 +109,7 @@ final class Host {
             }
             for (a, d) in defaults { emit(.defaults(agent: a, settings: d)) }
             for a in Agent.allCases { emit(.commands(agent: a, list: Host.with(commands[a] ?? []))) }
-            emit(.calling(state: call.state))
+            emit(shell.state)
         case .open(let id, let epoch, let rev):
             mark(id)
             Task { await open(id, epoch, rev) }
@@ -167,13 +166,14 @@ final class Host {
             if let i = s.meta.settings?.firstIndex(where: { $0.id == setting }) { sessions[id]!.meta.settings![i].value = value }
             list()
             Task { await set(id, setting, value) }
+        case .run(let line):
+            shell.run(line)
+        case .interrupt:
+            shell.interrupt()
+        case .clear:
+            shell.clear()
         case .device(let token, let sandbox):
             Push.shared.add(token, sandbox)
-        case .offer(let sdp):
-            call.start(sdp)
-        case .hangup:
-            call.end()
-
         case .rename(let id, let title):
             let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, let s = sessions[id] else { return }
@@ -223,12 +223,9 @@ final class Host {
     static func mcp(_ id: String) -> [[String: Any]] { [
         ["name": "desktop", "command": Bundle.main.bundleURL.appending(path: "Contents/Helpers/bit-desktop").path, "args": [Any](), "env": [Any]()],
         // One shared Chrome connection for every session (see Chrome.swift), so Chrome asks to allow it only once.
-        // The session's id in the path lets the tabs it opens send your comments back to it.
+        // The session's id in the path says which session opened which tab.
         ["type": "http", "name": "chrome", "url": Chrome.url(id), "headers": [Any]()],
     ] }
-
-    /// A session's title, for the comment button on its Chrome tabs.
-    func title(_ id: String) -> String? { sessions[id]?.meta.title }
 
     /// Whether a session's turn is still going; nil once the session is gone.
     func busy(_ id: String) -> Bool? { sessions[id]?.meta.busy }
@@ -638,11 +635,9 @@ final class Host {
         }
     }
 
-    /// A push to the phones, and news for the orchestrator: said on a call that's going, or a reason to ring.
+    /// A push to the phones.
     private func alert(_ title: String, _ body: String, _ id: String, _ agent: Agent = .claude) {
         Task { Push.shared.send(title, await Host.brief(body), id, agent) }
-        latest[id] = String(body.prefix(1500))
-        call.news("\(agent.name), in “\(title)”: \(body.prefix(600))")
     }
 
     /// A notification's text: a few words on what happened, by a small model when there's an OpenAI key,
@@ -671,106 +666,6 @@ final class Host {
         guard first.count > 70 else { return first }
         let cut = first.prefix(70)
         return String(cut[..<(cut.lastIndex(of: " ") ?? cut.endIndex)]) + "…"
-    }
-
-    // MARK: Orchestrator tools
-
-    /// The last thing each session said or asked, for calls about sessions that aren't open.
-    private var latest: [String: String] = [:]
-
-    /// What a call opens with: questions waiting, finished work you haven't read, and what's running.
-    private func rundown() -> String {
-        func unread(_ m: Meta) -> Bool { !m.running && m.updated > (m.read ?? .distantFuture).addingTimeInterval(1) }
-        func said(_ m: Meta) -> String {
-            let text = latest[m.id] ?? sessions[m.id]?.items.last(where: { $0.kind == .text && !$0.text.isEmpty })?.text
-            return text.map { ": " + String($0.prefix(600)) } ?? ""
-        }
-        var lines: [String] = []
-        for m in metas where m.ask != nil { lines.append("Waiting on the user — \(m.agent.name), “\(m.title)”: \(m.ask!.message)") }
-        for m in metas where m.ask == nil && unread(m) { lines.append("Finished, unread — \(m.agent.name), “\(m.title)”" + said(m)) }
-        for m in metas where m.running && m.ask == nil { lines.append("Working — \(m.agent.name), “\(m.title)”" + (m.activity.map { ": \($0)" } ?? "")) }
-        return lines.prefix(12).joined(separator: "\n")
-    }
-
-    /// Runs one of the call's tools and answers in JSON for the backend model.
-    private func tool(_ name: String, _ args: [String: Any]) async -> String {
-        func json(_ v: Any) -> String { (try? JSONSerialization.data(withJSONObject: v)).map { String(decoding: $0, as: UTF8.self) } ?? "{}" }
-        func find() -> String? {
-            guard let s = args["session"] as? String else { return nil }
-            if sessions[s] != nil { return s }
-            return metas.first { $0.id.hasSuffix(s) || $0.title.localizedCaseInsensitiveContains(s) }?.id
-        }
-        let ago = RelativeDateTimeFormatter()
-        func state(_ m: Meta) -> String {
-            if let a = m.ask { return "waiting on the user: \(a.message)" }
-            if m.running { return "working" + (m.activity.map { ": \($0)" } ?? "") }
-            return m.updated > (m.read ?? .distantFuture).addingTimeInterval(1) ? "finished, not read yet" : "idle"
-        }
-        switch name {
-        case "sessions":
-            let list = metas.prefix(25).map { m -> [String: Any] in
-                ["session": m.id, "agent": m.agent.name, "title": m.title, "folder": URL(filePath: m.dir).lastPathComponent,
-                 "state": state(m), "updated": ago.localizedString(for: m.updated, relativeTo: Date())]
-            }
-            return json(["sessions": list, "folders": dirs.prefix(20).map { URL(filePath: $0).lastPathComponent }])
-        case "catch_up":
-            guard let id = find(), let m = sessions[id]?.meta else { return json(["error": "No such session"]) }
-            if sessions[id]?.loaded == false { await open(id) }
-            let items = sessions[id]?.items ?? []
-            var out: [String: Any] = ["title": m.title, "agent": m.agent.name, "folder": URL(filePath: m.dir).lastPathComponent, "state": state(m)]
-            out["last_user_message"] = items.last { $0.kind == .user && !$0.text.isEmpty }.map { String($0.text.prefix(600)) }
-            out["last_reply"] = items.last { $0.kind == .text && !$0.text.isEmpty }.map { String($0.text.suffix(2500)) }
-            if let a = m.ask {
-                out["question"] = ["message": a.message, "permission": a.permission as Any,
-                                   "options": a.fields.flatMap { $0.options.map(\.title) }]
-            }
-            mark(id)
-            return json(out)
-        case "send":
-            guard let id = find(), let text = args["message"] as? String else { return json(["error": "No such session"]) }
-            let busy = sessions[id]?.meta.running == true
-            handle(.send(id: id, text: text, files: []))
-            return json(["sent": true, "queued_behind_current_turn": busy])
-        case "start":
-            guard let agent = Agent(rawValue: args["agent"] as? String ?? ""), let text = args["message"] as? String else { return json(["error": "Need an agent and a message"]) }
-            let name = (args["folder"] as? String ?? "").lowercased()
-            guard let dir = dirs.first(where: { URL(filePath: $0).lastPathComponent.lowercased() == name })
-                ?? dirs.first(where: { URL(filePath: $0).lastPathComponent.lowercased().contains(name) }), !name.isEmpty else {
-                return json(["error": "No folder called \(name)", "folders": dirs.prefix(20).map { URL(filePath: $0).lastPathComponent }])
-            }
-            let id = UUID().uuidString
-            handle(.create(id: id, agent: agent, dir: dir, text: text, files: []))
-            return json(["started": true, "session": id])
-        case "rename":
-            guard let id = find(), let title = args["title"] as? String, !title.isEmpty else { return json(["error": "No such session"]) }
-            handle(.rename(id: id, title: title))
-            return json(["renamed": title])
-        case "stop":
-            guard let id = find() else { return json(["error": "No such session"]) }
-            handle(.stop(id: id))
-            return json(["stopped": true])
-        case "answer":
-            guard let id = find(), let a = sessions[id]?.meta.ask, let reply = args["answer"] as? String else { return json(["error": "That session isn't waiting on a question"]) }
-            if a.permission != nil {
-                let yes = ["allow", "yes", "approve", "ok", "go"].contains { reply.lowercased().contains($0) }
-                handle(.answer(id: id, ask: a.id, accept: yes, values: [:]))
-                return json(["answered": yes ? "allowed" : "denied"])
-            }
-            var values: [String: [String]] = [:]
-            if let f = a.fields.first(where: { $0.kind == .one || $0.kind == .many }),
-               let o = f.options.first(where: { reply.localizedCaseInsensitiveContains($0.title) || $0.title.localizedCaseInsensitiveContains(reply) }) {
-                values[f.key] = [o.value]
-            } else if let f = a.fields.first(where: { $0.kind == .text }) {
-                values[f.key] = [reply]
-            }
-            handle(.answer(id: id, ask: a.id, accept: true, values: values))
-            return json(["answered": true])
-        case "usage":
-            return json(["meters": usage.map { ["agent": $0.agent.name, "limit": $0.label, "used_percent": Int(($0.percent ?? 0).rounded()),
-                                                 "resets": $0.resets.map { ago.localizedString(for: $0, relativeTo: Date()) } as Any] }])
-        default:
-            return json(["error": "Unknown tool"])
-        }
     }
 
     // MARK: Read

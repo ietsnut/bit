@@ -21,6 +21,8 @@ struct Composer<Extra: View>: View {
     /// The agent's guess at your next message, shown while the box is empty; never sent for you.
     /// The reply the agent guesses you'll send next: the placeholder, and on the Mac Tab takes it.
     var suggestion: String?
+    /// For commands rather than prose: no attachments, autocorrect or capitals.
+    var plain = false
     /// The latest suggestion, kept in state so the key monitor (set up once) reads it live.
     @State private var suggested: String?
     @ViewBuilder var extra: Extra
@@ -48,9 +50,14 @@ struct Composer<Extra: View>: View {
 
             layout {
                 if !compact, !files.isEmpty { Chips(files: $files) }
-                if compact { plus }
+                if compact, !plain { plus }
                 TextField("", text: $draft, prompt: Text(suggestion ?? "Message").foregroundStyle(Color.faint), axis: .vertical)
                     .focused($focused)
+                    #if os(iOS)
+                    .autocorrectionDisabled(plain)
+                    .textInputAutocapitalization(plain ? .never : nil)
+                    .font(plain ? Fonts.mono : nil)
+                    #endif
                     .foregroundStyle(Color.ink)
                     .lineLimit(1...8)
                     .textFieldStyle(.plain)
@@ -69,7 +76,7 @@ struct Composer<Extra: View>: View {
                     button
                 } else {
                     HStack(spacing: Space.xs) {
-                        plus
+                        if !plain { plus }
                         extra
                         Spacer(minLength: 0)
                         clear

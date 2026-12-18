@@ -25,6 +25,10 @@ final class Store {
         didSet { UserDefaults.standard.set(drafts, forKey: "drafts") }
     }
     var target: String?
+    /// The Mac's terminal, as the phone shows it.
+    var runs: [Run] = []
+    var terminalDir = "~"
+    var terminalRunning: Bool { runs.last.map { !$0.done } ?? false }
 
     /// Unsent attachments per session, kept like drafts, as files: they can be large.
     func attachments(_ key: String) -> [File] {
@@ -286,10 +290,16 @@ final class Store {
             Shared.usage = meters
             WidgetCenter.shared.reloadAllTimelines()
             #endif
-        case .answered(let sdp):
-            Talk.shared.answered(sdp)
-        case .calling(let state):
-            Talk.shared.changed(state)
+        case .terminal(let runs, let dir):
+            self.runs = runs
+            terminalDir = dir
+        case .started(let run):
+            runs.append(run)
+        case .printed(let id, let text):
+            if let i = runs.lastIndex(where: { $0.id == id }) { runs[i].output = String((runs[i].output + text).suffix(50_000)) }
+        case .ended(let id, let code, let dir):
+            if let i = runs.lastIndex(where: { $0.id == id }) { runs[i].done = true; runs[i].code = code }
+            terminalDir = dir
         case .defaults(let agent, let settings):
             defaults[agent] = settings
         case .commands(let agent, let list):
