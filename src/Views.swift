@@ -1707,36 +1707,56 @@ struct Prose: View {
     var fade: Fade? = nil
     var block = 0
     @State private var spots = LinkSpots()
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Prose.marked(text)
             .textRenderer(Fade.Renderer(fade: fade, block: block, spots: spots))
             .selectable()
+            // Text pieced together like this no longer opens its links itself, so a click on one does.
+            .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                guard let url = spots.links.first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(tap.location) })?.url else { return }
+                Prose.open(url, openURL)
+            })
             #if os(macOS)
             // Selectable text sets the caret on every move, and pointerStyle can't override it;
             // setting the hand just after it does.
             .onContinuousHover { phase in
-                guard case .active(let at) = phase, spots.rects.contains(where: { $0.contains(at) }) else { return }
+                guard case .active(let at) = phase, spots.links.contains(where: { $0.rect.contains(at) }) else { return }
                 DispatchQueue.main.async { NSCursor.pointingHand.set() }
             }
             #endif
     }
 
-    /// The text with its links marked, so the renderer can tell where they're drawn.
+    /// On the Mac, web links open in Chrome when it's there; everything else goes the usual way.
+    static func open(_ url: URL, _ openURL: OpenURLAction) {
+        #if os(macOS)
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+            NSWorkspace.shared.open([url], withApplicationAt: chrome, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
+        #endif
+        openURL(url)
+    }
+
+    /// The text with its links marked (and their own handling off), so the renderer can tell where they're drawn.
     private static func marked(_ a: AttributedString) -> Text {
         guard a.runs.contains(where: { $0.link != nil }) else { return Text(a) }
         return a.runs[\.link].reduce(Text(verbatim: "")) { all, run in
-            let part = Text(AttributedString(a[run.1]))
-            return Text("\(all)\(run.0 == nil ? part : part.customAttribute(LinkMark()))")
+            guard let url = run.0 else { return Text("\(all)\(Text(AttributedString(a[run.1])))") }
+            var part = AttributedString(a[run.1])
+            part.link = nil
+            return Text("\(all)\(Text(part).customAttribute(LinkMark(url: url)))")
         }
     }
 }
 
-/// Tags link runs in a Text.
-struct LinkMark: TextAttribute {}
+/// Tags link runs in a Text with where they go.
+struct LinkMark: TextAttribute { let url: URL }
 
 /// Where a Text last drew its links.
-final class LinkSpots { var rects: [CGRect] = [] }
+final class LinkSpots { var links: [(rect: CGRect, url: URL)] = [] }
 
 struct Fade {
     static let duration = 0.45
@@ -1755,7 +1775,7 @@ struct Fade {
         var spots: LinkSpots? = nil
 
         func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-            spots?.rects = layout.flatMap { $0 }.filter { $0[LinkMark.self] != nil }.map(\.typographicBounds.rect)
+            spots?.links = layout.flatMap { $0 }.compactMap { run in run[LinkMark.self].map { (run.typographicBounds.rect, $0.url) } }
             guard let fade else { return draw(layout, &ctx) }
             let stamps = fade.stamps, now = fade.now
             let total = layout.reduce(0) { $0 + $1.reduce(0) { $0 + $1.count } }

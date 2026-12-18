@@ -1003,9 +1003,33 @@ final class Host {
     }
 
     /// An image content block, shrunk for the screen.
+    /// Codex sends most of its images as links instead: a data URL, or a path to a file it viewed or generated.
     private static func picture(_ c: [String: Any]?) -> File? {
-        guard let c, c["type"] as? String == "image", let b64 = c["data"] as? String, let data = Data(base64Encoded: b64) else { return nil }
+        guard let c else { return nil }
+        var data: Data?
+        switch c["type"] as? String {
+        case "image":
+            data = (c["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? (c["uri"] as? String).flatMap(image)
+        case "resource_link":
+            if let uri = c["uri"] as? String, (c["mimeType"] as? String)?.hasPrefix("image/") ?? true { data = image(uri) }
+        case "resource":
+            let r = c["resource"] as? [String: Any]
+            if (r?["mimeType"] as? String)?.hasPrefix("image/") == true { data = (r?["blob"] as? String).flatMap { Data(base64Encoded: $0) } }
+        default: break
+        }
+        guard let data else { return nil }
         return Blobs.stash([File(name: "image", mime: "image/jpeg", data: shrink(data, 1400, quality: 0.75) ?? data)])?.first
+    }
+
+    /// An image's bytes from a data URL or a local image file; nil for anything else.
+    private static func image(_ uri: String) -> Data? {
+        if uri.hasPrefix("data:image/"), let comma = uri.firstIndex(of: ",") {
+            return Data(base64Encoded: String(uri[uri.index(after: comma)...]))
+        }
+        let path = uri.hasPrefix("file://") ? URL(string: uri)?.path : uri.hasPrefix("/") ? uri : nil
+        guard let path, ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp"].contains((path as NSString).pathExtension.lowercased()),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path), (attrs[.size] as? Int ?? 0) < 40_000_000 else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
     }
 
     private func chunk(_ id: String, _ kind: Item.Kind, _ text: String, _ message: String?) {
