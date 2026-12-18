@@ -83,7 +83,7 @@ extension Root {
     /// The app's actions, at the top of the sidebar across from the window buttons.
     var actions: some View {
         HStack(spacing: 2) {
-            Icon(name: "square.and.pencil", help: "New session") { creating = true }.keyboardShortcut("n")
+            Icon(name: "plus", help: "New session") { creating = true }.keyboardShortcut("n")
             Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage = true }
             Icon(name: "qrcode", help: "Pair iPhone") { code = true }
         }
