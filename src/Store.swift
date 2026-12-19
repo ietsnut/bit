@@ -348,6 +348,8 @@ final class Store {
         case .failed(let id, let reason):
             transfers[id]?.error = reason
             uploads.remove(id)
+        case .page(let id, let status, let headers, let data, let last):
+            Tunnel.shared.arrived(id, status, headers, data, last)
         #endif
         default: break
         }

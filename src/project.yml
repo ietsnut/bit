@@ -87,6 +87,7 @@ targets:
         LSApplicationCategoryType: public.app-category.developer-tools
         NSScreenCaptureUsageDescription: Agents look at your screen when you ask them to use this Mac.
         NSMicrophoneUsageDescription: Dictate messages.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
   BitDesktop:
     type: tool
     platform: macOS

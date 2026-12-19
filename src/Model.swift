@@ -227,6 +227,10 @@ enum Message: Codable {
     case upload(id: String, path: String, offset: Int, total: Int, data: Data)
     case piece(id: String, offset: Int, total: Int, data: Data)
     case failed(id: String, reason: String)
+    /// A request the phone's browser makes of a site on the Mac's localhost, and the answer in pieces: the first
+    /// has the status and headers; status -1 means it failed, with why in headers["reason"].
+    case web(id: String, method: String, url: String, headers: [String: String], body: Data)
+    case page(id: String, status: Int, headers: [String: String], data: Data, last: Bool)
 }
 
 enum Relay {

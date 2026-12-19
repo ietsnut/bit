@@ -121,6 +121,8 @@ final class Host {
             Desk.send(id, path) { [weak self] in self?.emit($0) }
         case .upload(let id, let path, let offset, let total, let data):
             Desk.receive(id, path, offset, total, data) { [weak self] in self?.emit($0) }
+        case .web(let id, let method, let url, let headers, let body):
+            Fetcher.load(id, method, url, headers, body) { [weak self] in self?.emit($0) }
         case .read(let id):
             mark(id)
         case .steer(let id):

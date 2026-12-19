@@ -934,7 +934,9 @@ struct Chat: View {
             web = Web(url: url)
             return .handled
         })
-        .sheet(item: $web) { Browser(url: $0.url).ignoresSafeArea() }
+        .sheet(item: $web) { w in
+            if Lan.local(w.url) { Localhost(url: w.url) } else { Browser(url: w.url).ignoresSafeArea() }
+        }
         #endif
         .onChange(of: meta?.updated) { if let id { store.read(id) } }
         .onChange(of: draft) { store.drafts[key] = draft.isEmpty ? nil : draft }
