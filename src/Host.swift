@@ -950,11 +950,14 @@ final class Host {
             emit(.commands(agent: agent, list: Host.with(list)))
         case "subagent_update":
             guard let child = u["sessionId"] as? String else { return }
+            // Every subagent update goes in the log, so a row stuck on "working" can be traced to what the agent sent.
+            if let data = try? JSONSerialization.data(withJSONObject: u, options: [.sortedKeys]), let line = String(data: data, encoding: .utf8) {
+                Host.log(agent, "subagent \(sessions[id]!.native) \(line)")
+            }
             children["\(agent.rawValue):\(child)"] = id
             var subs = sessions[id]!.meta.subagents
             let i = subs.firstIndex { $0.id == child } ?? {
-                // Announced outside a turn is a past subagent replayed from history; it isn't working.
-                subs.append(Sub(id: child, name: "Subagent", done: !sessions[id]!.meta.running, started: Date()))
+                subs.append(Sub(id: child, name: "Subagent", started: Date()))
                 return subs.count - 1
             }()
             let title = (u["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -970,13 +973,12 @@ final class Host {
                     subs[i].ended = nil
                 case "requires_action":
                     subs[i].waiting = true
-                case "idle", "unknown":
-                    // Unknown: the agent lost track of it (Codex after a restart); it isn't working any more.
+                case "idle":
                     subs[i].done = true
                     subs[i].waiting = nil
                     subs[i].activity = nil
                     subs[i].ended = Date()
-                    let stop = state["state"] as? String == "idle" ? state["stopReason"] as? String : nil
+                    let stop = state["stopReason"] as? String
                     subs[i].end = stop == "cancelled" ? "cancelled" : stop == "error" ? "failed" : nil
                 default: break
                 }
@@ -993,6 +995,17 @@ final class Host {
             }
         default: break
         }
+    }
+
+    /// A line in `~/Library/Logs/Bit/<agent>.log`, beside the adapter's own output.
+    static func log(_ agent: Agent, _ line: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Bit/\(agent.rawValue).log")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        guard let h = try? FileHandle(forWritingTo: url) else { return }
+        _ = try? h.seekToEnd()
+        try? h.write(contentsOf: Data("\(ISO8601DateFormatter().string(from: Date())) bit: \(line)\n".utf8))
+        try? h.close()
     }
 
     /// An update from a subagent's own session: what it's doing goes on its row in the parent.
