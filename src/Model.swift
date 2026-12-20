@@ -233,6 +233,16 @@ enum Message: Codable {
     case page(id: String, status: Int, headers: [String: String], data: Data, last: Bool)
 }
 
+extension Message {
+    /// Carries bytes, so it travels in a frame of its own.
+    var heavy: Bool {
+        switch self {
+        case .blob, .upload, .piece, .page, .session, .sessions: true
+        default: false
+        }
+    }
+}
+
 enum Relay {
     static let host = "bit-relay.sam-6c0.workers.dev"
 
@@ -241,14 +251,21 @@ enum Relay {
         return URL(string: "wss://\(host)/\(room)?role=\(role)")!
     }
 
-    struct Envelope: Codable { var at: Date; var nonce: String; var message: Message }
+    /// One frame: a message, and any sent in the same moment after it (one frame per batch, not per change).
+    struct Envelope: Codable {
+        var at: Date; var nonce: String; var message: Message; var more: [Message]? = nil
+        /// One envelope per message, each with its own nonce.
+        var each: [Envelope] {
+            [Envelope(at: at, nonce: nonce, message: message)] + (more ?? []).enumerated().map { Envelope(at: at, nonce: "\(nonce).\($0)", message: $1) }
+        }
+    }
 
     /// Frames are a binary property list, LZFSE-compressed when that's worth it, then sealed.
     /// The first byte says which: 0 plain, 1 compressed.
-    static func seal(_ m: Message, _ key: SymmetricKey) -> Data? {
+    static func seal(_ m: Message, _ key: SymmetricKey, more: [Message] = []) -> Data? {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        guard let raw = try? encoder.encode(Envelope(at: Date(), nonce: UUID().uuidString, message: m)) else { return nil }
+        guard let raw = try? encoder.encode(Envelope(at: Date(), nonce: UUID().uuidString, message: m, more: more.isEmpty ? nil : more)) else { return nil }
         var frame = Data([0]) + raw
         if raw.count > 512, let small = try? (raw as NSData).compressed(using: .lzfse) as Data, small.count < raw.count { frame = Data([1]) + small }
         return try? ChaChaPoly.seal(frame, using: key).combined
@@ -345,6 +362,7 @@ final class Socket {
     var onMac: (Bool) -> Void = { _ in }
     var onOpen: () -> Void = {}
     private let key: SymmetricKey
+    private var pending: [Message] = []
     private let url: URL
     private var task: URLSessionWebSocketTask?
     private var generation = 0
@@ -377,8 +395,21 @@ final class Socket {
         task = nil
     }
 
+    /// Messages sent in the same turn of the run loop go out as one frame; ones carrying bytes go alone.
     func send(_ m: Message) {
-        guard let data = Relay.seal(m, key) else { return }
+        if m.heavy { return ship([m]) }
+        pending.append(m)
+        guard pending.count == 1 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let batch = self.pending
+            self.pending = []
+            self.ship(batch)
+        }
+    }
+
+    private func ship(_ batch: [Message]) {
+        guard let first = batch.first, let data = Relay.seal(first, key, more: Array(batch.dropFirst())) else { return }
         task?.send(.data(data)) { _ in }
     }
 
@@ -388,7 +419,7 @@ final class Socket {
                 guard let self, g == self.generation else { return }
                 switch result {
                 case .success(.data(let data)):
-                    if let e = Relay.open(data, self.key) { self.onMessage(e) }
+                    for e in Relay.open(data, self.key)?.each ?? [] { self.onMessage(e) }
                 case .success(.string(let s)):
                     self.onMac(s == "mac:1")
                 case .failure:

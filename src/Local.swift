@@ -63,7 +63,7 @@ final class Local {
                 if error != nil { c.cancel(); self.clients[ObjectIdentifier(c)] = nil; return }
                 let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
                 if meta?.opcode == .close { c.cancel(); self.clients[ObjectIdentifier(c)] = nil; return }
-                if meta?.opcode == .binary, let data, let e = Relay.open(data, self.key) { self.onMessage(e) }
+                if meta?.opcode == .binary, let data { for e in Relay.open(data, self.key)?.each ?? [] { self.onMessage(e) } }
                 self.receive(c)
             }
         }

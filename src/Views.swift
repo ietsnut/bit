@@ -87,7 +87,8 @@ extension Root {
             Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage = true }
             Icon(name: "qrcode", help: "Pair iPhone") { code = true }
         }
-        .padding(.trailing, Space.l + 4)
+        // Lined up with the folders' + buttons below.
+        .padding(.trailing, Space.m)
         .frame(height: 52)
     }
 }
@@ -854,7 +855,7 @@ struct Chat: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
         .font(Fonts.body)
         .background(Color.surface.ignoresSafeArea())
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: compact ? .bottomTrailing : .bottom) {
             if far {
                 Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
                     Image(systemName: "arrow.down")
@@ -872,7 +873,7 @@ struct Chat: View {
                 .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.3), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
                 .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                 #endif
-                .padding(.trailing, Space.l)
+                .padding(.trailing, compact ? Space.l : 0)
                 .padding(.bottom, Space.s)
                 .transition(.scale.combined(with: .opacity))
             }
