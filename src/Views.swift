@@ -1159,17 +1159,31 @@ struct Bubble: View, Equatable {
                         }
                     }
                 }
-            } else {
-                ForEach(images) { f in
-                    if let image = Pictures.shared.image(f) {
-                        Button { view(f) } label: {
-                            image.resizable().scaledToFit()
-                                .frame(maxWidth: side, maxHeight: side)
-                                .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
+            } else if images.count == 1, let f = images.first, let image = Pictures.shared.image(f) {
+                Button { view(f) } label: {
+                    image.resizable().scaledToFit()
+                        .frame(maxWidth: side, maxHeight: side)
+                        .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
+                }
+                .buttonStyle(Press())
+            } else if !images.isEmpty {
+                // Several images side by side, scrolling sideways when they don't fit.
+                ScrollView(.horizontal) {
+                    HStack(spacing: Space.s) {
+                        ForEach(images) { f in
+                            if let image = Pictures.shared.image(f) {
+                                Button { view(f) } label: {
+                                    image.resizable().scaledToFit()
+                                        .frame(maxWidth: side, maxHeight: side * 0.7)
+                                        .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
+                                }
+                                .buttonStyle(Press())
+                            }
                         }
-                        .buttonStyle(Press())
                     }
                 }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
             }
             ForEach(others) { FileChip(file: $0) }
         }
