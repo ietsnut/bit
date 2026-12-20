@@ -746,6 +746,12 @@ struct Line: View {
                 }
             Text(meta.title).lineLimit(1)
             Spacer(minLength: Space.s)
+            // How many subagents are working, beside the session's own state.
+            let subs = runningSubs(meta).count
+            if subs > 0 {
+                Text("\(subs)").font(.system(size: compact ? 13 : 11, weight: .medium)).monospacedDigit().foregroundStyle(Color.faint)
+                    .contentTransition(.numericText())
+            }
             if meta.ask != nil {
                 Image(systemName: "questionmark").font(.system(size: compact ? 15 : 13, weight: .semibold)).foregroundStyle(Color.brand)
             } else if meta.busy {
