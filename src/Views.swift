@@ -11,7 +11,8 @@ extension Agent {
 
 struct Root: View {
     @State private var store = Store.shared
-    @State private var usage = false
+    /// `-usage` (with `-demo`) opens the usage panel at launch, for screenshots.
+    @State private var usage = Store.demo && ProcessInfo.processInfo.arguments.contains("-usage")
     #if os(iOS)
     @State private var path: [String] = []
     @State private var scanning = false
@@ -70,7 +71,6 @@ struct Root: View {
         .ignoresSafeArea(edges: .top)
         .onDeleteCommand { if let pick, !pick.hasPrefix("new") { delete(pick) } }
         .onChange(of: store.target, initial: true) { if let t = store.target { pick = t; store.target = nil } }
-        .sheet(isPresented: $usage) { UsageSheet() }
         .sheet(isPresented: $code) { Code { code = false } }
         .sheet(isPresented: $creating) { NewSheet { pick = $0 } }
         #endif
@@ -84,7 +84,8 @@ extension Root {
     var actions: some View {
         HStack(spacing: 2) {
             Icon(name: "plus", help: "New session") { creating = true }.keyboardShortcut("n")
-            Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage = true }
+            Icon(name: "gauge.with.dots.needle.33percent", help: "Usage") { usage.toggle() }
+                .popover(isPresented: $usage, arrowEdge: .bottom) { UsagePopover() }
             Icon(name: "qrcode", help: "Pair iPhone") { code = true }
         }
         // Lined up with the folders' + buttons below.
@@ -450,6 +451,47 @@ struct UsageSheet: View {
         #endif
     }
 }
+
+#if os(macOS)
+/// The Mac's usage: a popover under its button, one section per agent with the system's bars.
+struct UsagePopover: View {
+    private var store: Store { .shared }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(Agent.allCases) { a in
+                let meters = store.usage.filter { $0.agent == a }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Badge(agent: a, height: 18)
+                        Text(a.name).font(.headline)
+                    }
+                    if meters.isEmpty {
+                        Text("No usage reported yet").font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(meters) { m in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(m.label).font(.callout)
+                                Spacer()
+                                if let p = m.percent { Text("\(Int(p.rounded()))%").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                            }
+                            if let p = m.percent {
+                                ProgressView(value: min(1, p / 100)).progressViewStyle(.linear).tint(p >= 90 ? Color.danger : Color.brand).controlSize(.small)
+                            }
+                            let detail = [m.note, m.resets.map { "Resets \($0.formatted(.relative(presentation: .named)))" }].compactMap { $0 }.joined(separator: " · ")
+                            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+        .onAppear { store.send(.hello) }
+    }
+}
+#endif
 
 struct Meter: View {
     let usage: Usage
