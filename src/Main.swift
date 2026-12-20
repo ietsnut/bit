@@ -37,9 +37,10 @@ struct BitApp: App {
         } label: {
             // Working agents keep going with the window closed: the mark lights up and counts them, subagents included.
             let working = Store.shared.metas.reduce(0) { $0 + ($1.running ? 1 : 0) + runningSubs($1).count }
+            // The number goes left of the mark; the menu bar sets the two tight together, so a space gives it room.
+            if working > 0 { Text("\(working) ").monospacedDigit() }
             Image(nsImage: Delegate.mark)
                 .opacity(working > 0 ? 1 : 0.6)
-            if working > 0 { Text("\(working)").monospacedDigit() }
         }
         #else
         main
