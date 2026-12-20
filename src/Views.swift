@@ -783,8 +783,8 @@ struct Chat: View {
             id = pick
         }
     }
-    @State private var draft = ""
-    @State private var files: [File] = []
+    /// What you're writing. Only the composer reads it, so typing doesn't redraw the chat above.
+    @State private var box = Draft()
     @State private var agent = Agent.claude
     @State private var dir = ""
     @State private var viewing: File?
@@ -813,7 +813,7 @@ struct Chat: View {
                     Button {
                         guard let id else { return }
                         store.send(.unqueue(id: id, index: i))
-                        draft = draft.isEmpty ? q : q + "\n" + draft
+                        box.text = box.text.isEmpty ? q : q + "\n" + box.text
                     } label: {
                     Text(q)
                         .lineLimit(3)
@@ -925,7 +925,7 @@ struct Chat: View {
         }
         #endif
         .dropDestination(for: URL.self) { urls, _ in
-            File.load(urls, { f in withAnimation(.snappy) { files.append(f) } }, { _ in })
+            File.load(urls, { f in withAnimation(.snappy) { box.files.append(f) } }, { _ in })
             return !urls.isEmpty
         }
         #if os(iOS)
@@ -945,8 +945,6 @@ struct Chat: View {
         }
         #endif
         .onChange(of: meta?.updated) { if let id { store.read(id) } }
-        .onChange(of: draft) { store.drafts[key] = draft.isEmpty ? nil : draft }
-        .onChange(of: files) { store.keep(files, key) }
         .onChange(of: items.first?.id) { settle() }
         .onChange(of: items.last?.id) { if items.last?.kind == .user { follow() } }
         .onDisappear {
@@ -957,8 +955,8 @@ struct Chat: View {
         }
         .onAppear {
             settle()
-            draft = store.drafts[key] ?? ""
-            files = store.attachments(key)
+            box.text = store.drafts[key] ?? ""
+            box.files = store.attachments(key)
             if let id {
                 store.open(id)
                 store.read(id)
@@ -973,7 +971,8 @@ struct Chat: View {
             if let id, let ask = meta?.ask {
                 AskCard(session: id, ask: ask).id(ask.id)
             } else {
-            Composer(draft: $draft, files: $files, running: running, ready: ready, send: send, stop: stop, steer: (meta?.queued.isEmpty == false && meta?.agent != .antigravity) ? { if let id { store.send(.steer(id: id)) } } : nil, commands: store.commands[meta?.agent ?? agent] ?? [], suggestion: meta?.suggestion) {
+            Isolated {
+            Composer(draft: Bindable(box).text, files: Bindable(box).files, running: running, ready: ready, send: send, stop: stop, steer: (meta?.queued.isEmpty == false && meta?.agent != .antigravity) ? { if let id { store.send(.steer(id: id)) } } : nil, commands: store.commands[meta?.agent ?? agent] ?? [], suggestion: meta?.suggestion) {
                 if let settings = meta?.settings ?? (id == nil ? store.defaults[agent] : nil) {
                     Models(settings: settings) { store.send(.config(id: id, agent: meta?.agent ?? agent, setting: $0, value: $1)) }
                 }
@@ -987,6 +986,9 @@ struct Chat: View {
                         .help("Context used")
                 }
             }
+            .onChange(of: box.text) { store.drafts[key] = box.text.isEmpty ? nil : box.text }
+            .onChange(of: box.files) { store.keep(box.files, key) }
+            }
             }
         }
         .animation(.snappy, value: meta?.ask)
@@ -995,7 +997,7 @@ struct Chat: View {
     private var key: String { id ?? "new" }
 
     private var ready: Bool {
-        store.online && (!files.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (id != nil || !dir.isEmpty)
+        store.online && (!box.files.isEmpty || !box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (id != nil || !dir.isEmpty)
     }
 
     private func stop() { if let id { store.send(.stop(id: id)) } }
@@ -1020,12 +1022,12 @@ struct Chat: View {
 
     private func send() {
         guard ready else { return }
-        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines), f = files
-        draft = ""
-        files = []
+        let t = box.text.trimmingCharacters(in: .whitespacesAndNewlines), f = box.files
+        box.text = ""
+        box.files = []
         // The text field can commit an autocorrection or the last keystroke just after this; clear again once it has.
         Task { @MainActor in
-            draft = ""
+            box.text = ""
             store.drafts[key] = nil
             store.keep([], key)
         }
@@ -1039,6 +1041,18 @@ struct Chat: View {
             opened(new)
         }
     }
+}
+
+/// The chat's unsent text and files, observed only by the views that show them.
+@Observable final class Draft {
+    var text = ""
+    var files: [File] = []
+}
+
+/// Its content's reads count as its own, so a change to them redraws just this, not the view around it.
+struct Isolated<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }
 
 /// The model, effort and speed, picked from a menu under one short label.

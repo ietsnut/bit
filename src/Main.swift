@@ -57,6 +57,7 @@ struct BitApp: App {
             Root()
                 .themed()
                 .onChange(of: phase) {
+                    if phase != .active { Store.shared.flushDrafts() }
                     if phase == .active {
                         Store.shared.wake()
                         Store.shared.tidy()
@@ -130,6 +131,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
             b.setFrameOrigin(NSPoint(x: 24 + CGFloat(i) * 20, y: (bar.frame.height - b.frame.height) / 2))
         }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Store.shared.flushDrafts() } }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

@@ -21,8 +21,23 @@ final class Store {
     var commands: [Agent: [Command]] = UserDefaults.standard.data(forKey: "commands")
         .flatMap { try? JSONDecoder().decode([Agent: [Command]].self, from: $0) } ?? [:]
     /// Unsent text per session, kept across switching chats and relaunches.
-    var drafts: [String: String] = UserDefaults.standard.dictionary(forKey: "drafts") as? [String: String] ?? [:] {
-        didSet { UserDefaults.standard.set(drafts, forKey: "drafts") }
+    /// Not observed: views read it once when a chat opens. Saved a moment after typing stops, not on every key.
+    @ObservationIgnored var drafts: [String: String] = UserDefaults.standard.dictionary(forKey: "drafts") as? [String: String] ?? [:] {
+        didSet {
+            draftSave?.cancel()
+            draftSave = Task { @MainActor [drafts] in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                UserDefaults.standard.set(drafts, forKey: "drafts")
+            }
+        }
+    }
+    @ObservationIgnored private var draftSave: Task<Void, Never>?
+
+    /// Saves drafts now, when the app goes to the background or quits.
+    func flushDrafts() {
+        draftSave?.cancel()
+        UserDefaults.standard.set(drafts, forKey: "drafts")
     }
     var target: String?
     /// The Mac's terminal, as the phone shows it.
@@ -423,6 +438,29 @@ extension Store {
                          Setting(id: "effort", name: "Effort", kind: "thought_level", value: "medium", choices: [.init(value: "medium", name: "Medium")])]
         page.context = 12
         metas = [main, tests, ask, dark, page, rate, invoices]
+        // `-long`: a 600-message chat, to measure scrolling and typing in a long session.
+        if ProcessInfo.processInfo.arguments.contains("-long") {
+            metas.insert(Meta(id: "demo:long", title: "A very long session", agent: .claude, dir: home + "atlas", updated: ago(0)), at: 0)
+            items["demo:long"] = (0..<300).flatMap { i in [
+                Item(kind: .user, text: "Step \(i): can you check the next part of the sync code and explain what it does?"),
+                Item(kind: .text, text: """
+                Step \(i) looks at **`Queue.flush()`**, which sends pending changes in order and stops at the first failure so nothing is applied twice.
+
+                - It reads the oldest change first
+                - It retries with a backoff of `2^n` seconds
+                - It drops a change only after the server confirms it
+
+                | Case | Result |
+                |---|---|
+                | Online | Sent at once |
+                | Offline | Kept until reconnect |
+
+                ```swift
+                for change in try queue.pending() { try await server.apply(change) }
+                ```
+                """),
+            ] }
+        }
         items["demo:page"] = [
             Item(kind: .user, text: "Open the repo in Chrome and show me the README."),
             Item(kind: .text, text: "It's in front of you now, in your own Chrome. The banner and the build steps are at the top; the secrets section is right under them."),

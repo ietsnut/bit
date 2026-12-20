@@ -26,7 +26,15 @@ struct Composer<Extra: View>: View {
     /// The latest suggestion, kept in state so the key monitor (set up once) reads it live.
     @State private var suggested: String?
     @ViewBuilder var extra: Extra
+    #if os(macOS)
+    @State private var focused = false
+    /// The text view's height: one line up to eight, then it scrolls.
+    @State private var height: CGFloat = 18
+    /// Hands the text view's latest text to `draft` now, ahead of its usual pause.
+    @State private var flush = Flush()
+    #else
     @FocusState private var focused: Bool
+    #endif
     @State private var source: Source?
     @State private var error: String?
     @State private var voice = Voice()
@@ -51,6 +59,18 @@ struct Composer<Extra: View>: View {
             layout {
                 if !compact, !files.isEmpty { Chips(files: $files) }
                 if compact, !plain { plus }
+                #if os(macOS)
+                // AppKit's own text view: a keystroke costs SwiftUI one small update, not a re-measure of everything typed.
+                Editor(text: $draft, focused: $focused, height: $height, flush: flush, submit: submit)
+                    .frame(height: height)
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text(suggestion ?? "Message").foregroundStyle(Color.faint).lineLimit(1).allowsHitTesting(false)
+                        }
+                    }
+                    .padding(.horizontal, Space.s)
+                    .padding(.top, Space.s)
+                #else
                 TextField("", text: $draft, prompt: Text(suggestion ?? "Message").foregroundStyle(Color.faint), axis: .vertical)
                     .focused($focused)
                     #if os(iOS)
@@ -64,12 +84,7 @@ struct Composer<Extra: View>: View {
                     .frame(minHeight: compact ? (Bit.compact ? 36 : 28) : nil)
                     .padding(.horizontal, Space.s)
                     .padding(.top, compact ? 0 : Space.s)
-                    #if os(macOS)
-                    .onSubmit(submit)
-                    // No system suggestion panel or Writing Tools popping up under the field.
-                    .autocorrectionDisabled()
-                    .writingToolsBehavior(.disabled)
-                    #endif
+                #endif
                 if compact {
                     mic
                     steering
@@ -138,7 +153,7 @@ struct Composer<Extra: View>: View {
                     return nil
                 }
                 // Tab in an empty composer takes the suggested reply, to edit or send.
-                if focused, e.keyCode == 48, mods.isEmpty, draft.isEmpty, let s = suggested {
+                if focused, e.keyCode == 48, mods.isEmpty, draft.isEmpty, flush.empty, let s = suggested {
                     draft = s
                     return nil
                 }
@@ -229,6 +244,9 @@ struct Composer<Extra: View>: View {
                 Sound.off.play()
             } else {
                 Sound.on.play()
+                #if os(macOS)
+                flush()
+                #endif
                 let before = draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") ? draft : draft + " "
                 Task { await voice.start { draft = before + $0 } failed: { error = $0 } }
             }
@@ -252,6 +270,9 @@ struct Composer<Extra: View>: View {
 
     /// Sends, first letting dictation finish so the last words make it in.
     private func submit() {
+        #if os(macOS)
+        flush()
+        #endif
         guard voice.on else { return send() }
         guard !finishing else { return }
         finishing = true
@@ -518,4 +539,159 @@ struct Camera: UIViewControllerRepresentable {
     }
 }
 
+#endif
+
+#if os(macOS)
+/// Lets the composer pull the text view's latest text before it reads `draft` (to send, or dictate onto it).
+final class Flush {
+    var run: (() -> Void)?
+    /// Whether the text view is empty right now, ahead of `draft`.
+    var empty = true
+    func callAsFunction() { run?() }
+}
+
+/// The Mac's message field: an NSTextView that grows from one line to `lines`, then scrolls.
+/// Return sends, Shift- or Option-Return (via the composer's key monitor) starts a new line.
+struct Editor: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    @Binding var height: CGFloat
+    let flush: Flush
+    var font = NSFont.systemFont(ofSize: 14)
+    var lines = 8
+    let submit: () -> Void
+
+    final class Field: NSTextView {
+        var focus: ((Bool) -> Void)?
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok { focus?(true) }
+            return ok
+        }
+        override func resignFirstResponder() -> Bool {
+            let ok = super.resignFirstResponder()
+            if ok { focus?(false) }
+            return ok
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: Editor
+        /// What the binding was last given, so an update that only echoes it back doesn't reset the view.
+        var sent = ""
+        init(_ p: Editor) { parent = p }
+
+        private var later: DispatchWorkItem?
+        weak var view: NSTextView?
+
+        /// Typing reaches SwiftUI only when it shows: the box turning empty or not, a `/` command, then a pause.
+        /// Every keystroke through a binding would redraw the composer each time.
+        func textDidChange(_ n: Notification) {
+            guard let tv = n.object as? NSTextView else { return }
+            let t = tv.string
+            parent.flush.empty = t.isEmpty
+            measure(tv)
+            later?.cancel()
+            if t.isEmpty != sent.isEmpty || t.hasPrefix("/") || sent.hasPrefix("/") {
+                push()
+            } else {
+                let w = DispatchWorkItem { [weak self] in self?.push() }
+                later = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+            }
+        }
+
+        func push() {
+            later?.cancel()
+            guard let t = view?.string, t != sent else { return }
+            sent = t
+            parent.text = t
+        }
+
+        func textView(_ tv: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)), !tv.hasMarkedText() else { return false }
+            parent.submit()
+            return true
+        }
+
+        func measure(_ tv: NSTextView) {
+            let line = ceil(NSLayoutManager().defaultLineHeight(for: parent.font))
+            var used = line
+            if let lm = tv.layoutManager, let tc = tv.textContainer {
+                lm.ensureLayout(for: tc)
+                used = max(line, ceil(lm.usedRect(for: tc).height))
+            }
+            let h = min(used, line * CGFloat(parent.lines))
+            if abs(h - parent.height) > 0.5 { parent.height = h }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        // TextKit 1: it lays out only what a keystroke changed; TextKit 2 redoes the whole paragraph each time.
+        let tv = Field(usingTextLayoutManager: false)
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.font = font
+        tv.textColor = NSColor(Color.ink)
+        tv.insertionPointColor = NSColor(Color.ink)
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = true
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        // No system suggestion panel, substitutions or Writing Tools popping up under the field.
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isAutomaticTextCompletionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
+        tv.isAutomaticDataDetectionEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.enabledTextCheckingTypes = 0
+        tv.writingToolsBehavior = .none
+        tv.string = text
+        context.coordinator.sent = text
+        context.coordinator.view = tv
+        flush.run = { [weak coordinator = context.coordinator] in coordinator?.push() }
+        flush.empty = text.isEmpty
+        let coordinator = context.coordinator
+        tv.focus = { on in
+            if !on { coordinator.push() }
+            DispatchQueue.main.async { if coordinator.parent.focused != on { coordinator.parent.focused = on } }
+        }
+        let sv = NSScrollView()
+        sv.documentView = tv
+        sv.drawsBackground = false
+        sv.hasVerticalScroller = false
+        sv.hasHorizontalScroller = false
+        sv.borderType = .noBorder
+        DispatchQueue.main.async { coordinator.measure(tv) }
+        return sv
+    }
+
+    func updateNSView(_ sv: NSScrollView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        guard let tv = sv.documentView as? Field else { return }
+        // Set from outside (a sent message cleared, a command completed, a draft restored): show it.
+        if text != c.sent {
+            c.sent = text
+            flush.empty = text.isEmpty
+            tv.string = text
+            tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            DispatchQueue.main.async { c.measure(tv) }
+        }
+        if focused, let w = tv.window, w.firstResponder !== tv {
+            DispatchQueue.main.async { w.makeFirstResponder(tv) }
+        }
+    }
+}
 #endif
