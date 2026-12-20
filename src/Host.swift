@@ -953,7 +953,8 @@ final class Host {
             children["\(agent.rawValue):\(child)"] = id
             var subs = sessions[id]!.meta.subagents
             let i = subs.firstIndex { $0.id == child } ?? {
-                subs.append(Sub(id: child, name: "Subagent", started: Date()))
+                // Announced outside a turn is a past subagent replayed from history; it isn't working.
+                subs.append(Sub(id: child, name: "Subagent", done: !sessions[id]!.meta.running, started: Date()))
                 return subs.count - 1
             }()
             let title = (u["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -969,12 +970,13 @@ final class Host {
                     subs[i].ended = nil
                 case "requires_action":
                     subs[i].waiting = true
-                case "idle":
+                case "idle", "unknown":
+                    // Unknown: the agent lost track of it (Codex after a restart); it isn't working any more.
                     subs[i].done = true
                     subs[i].waiting = nil
                     subs[i].activity = nil
                     subs[i].ended = Date()
-                    let stop = state["stopReason"] as? String
+                    let stop = state["state"] as? String == "idle" ? state["stopReason"] as? String : nil
                     subs[i].end = stop == "cancelled" ? "cancelled" : stop == "error" ? "failed" : nil
                 default: break
                 }
