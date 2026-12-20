@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 #if os(iOS)
@@ -100,6 +101,18 @@ final class Store {
             saving = false
             try? JSONEncoder().encode(Snapshot(metas: metas, dirs: dirs)).write(to: Store.cache, options: .atomic)
         }
+    }
+
+    /// A plain coloured picture for the demo's image strips.
+    static func swatch(_ hue: Int, _ w: Int, _ h: Int) -> File {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: [0.9, 0.3, 0.2, 0.5, 0.7, 0.4][hue % 6], green: [0.5, 0.7, 0.4, 0.3, 0.6, 0.8][hue % 6], blue: [0.3, 0.8, 0.9, 0.7, 0.2, 0.5][hue % 6], alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let data = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+        CGImageDestinationFinalize(dest)
+        return File(name: "\(hue).png", mime: "image/png", data: data as Data)
     }
 
     /// `-demo`: made-up sessions for screenshots, no connection, nothing saved.
@@ -494,6 +507,16 @@ extension Store {
             Running the sync tests now.
             """),
         ]
+        // `-images`: pictures back to back at the end of the first chat, to check the sideways strips.
+        if ProcessInfo.processInfo.arguments.contains("-images") {
+            items["demo:sync"]! += [
+                Item(kind: .user, text: "Compare these.", files: (0..<6).map { Store.swatch($0, 400, 400) }),
+                Item(kind: .text, text: "", files: [Store.swatch(1, 1200, 800)]),
+                Item(kind: .text, text: "", files: [Store.swatch(2, 600, 900)]),
+                Item(kind: .text, text: "", files: [Store.swatch(3, 1600, 600)]),
+                Item(kind: .text, text: "Three views of the header, from wide to narrow."),
+            ]
+        }
         usage = [Usage(id: "c5", agent: .claude, label: "5-hour limit", percent: 38), Usage(id: "cw", agent: .claude, label: "Weekly limit", percent: 61),
                  Usage(id: "xw", agent: .codex, label: "Weekly limit", percent: 27),
                  Usage(id: "gw", agent: .antigravity, label: "Weekly limit", percent: 14), Usage(id: "g5", agent: .antigravity, label: "5-hour limit", percent: 6)]

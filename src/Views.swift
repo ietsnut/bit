@@ -799,7 +799,17 @@ struct Chat: View {
     private var store: Store { .shared }
 
     private var meta: Meta? { store.metas.first { $0.id == id } }
-    private var items: [Item] { (id.flatMap { store.items[$0] } ?? []).filter { $0.kind != .tool } }
+    private var items: [Item] { Chat.strips((id.flatMap { store.items[$0] } ?? []).filter { $0.kind != .tool }) }
+
+    /// An agent's images back to back (replies holding only images) become one reply, shown as one sideways strip.
+    static func strips(_ items: [Item]) -> [Item] {
+        func pictures(_ i: Item) -> Bool { i.kind == .text && i.text.isEmpty && !(i.files ?? []).isEmpty && (i.files ?? []).allSatisfy(\.shown) }
+        var out: [Item] = []
+        for item in items {
+            if pictures(item), let last = out.last, pictures(last) { out[out.count - 1].files! += item.files! } else { out.append(item) }
+        }
+        return out
+    }
     private var running: Bool { meta?.running ?? false }
     private var title: String { meta?.title ?? "New session" }
     private var subtitle: String { Bit.folder(meta?.dir ?? dir) }
@@ -1146,7 +1156,7 @@ struct Bubble: View, Equatable {
         let images = files.filter(\.shown), others = files.filter { !$0.shown }
         return VStack(alignment: edge, spacing: Space.s) {
             if item.kind == .user {
-                HStack(spacing: 6) {
+                let row = HStack(spacing: 6) {
                     ForEach(images) { f in
                         if let image = Pictures.shared.image(f) {
                             Button { view(f) } label: {
@@ -1158,6 +1168,14 @@ struct Bubble: View, Equatable {
                             .buttonStyle(Press())
                         }
                     }
+                }
+                // Too many for the width: they scroll sideways, starting from the newest edge.
+                ViewThatFits(in: .horizontal) {
+                    row
+                    ScrollView(.horizontal) { row }
+                        .scrollIndicators(.hidden)
+                        .scrollClipDisabled()
+                        .defaultScrollAnchor(.trailing)
                 }
             } else if images.count == 1, let f = images.first, let image = Pictures.shared.image(f) {
                 Button { view(f) } label: {
@@ -1173,8 +1191,9 @@ struct Bubble: View, Equatable {
                         ForEach(images) { f in
                             if let image = Pictures.shared.image(f) {
                                 Button { view(f) } label: {
-                                    image.resizable().scaledToFit()
-                                        .frame(maxWidth: side, maxHeight: side * 0.7)
+                                    // One height for all, each as wide as its shape needs.
+                                    image.resizable().aspectRatio(contentMode: .fit)
+                                        .frame(height: 160)
                                         .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                                 }
                                 .buttonStyle(Press())

@@ -40,6 +40,8 @@ struct Composer<Extra: View>: View {
     @State private var voice = Voice()
     /// Sending waits for dictation to finish its last words.
     @State private var finishing = false
+    /// When something last went out: the send button turns into stop right under the pointer, so a second tap that soon isn't a stop.
+    @State private var sent = Date.distantPast
     #if os(macOS)
     @State private var monitor: Any?
     #endif
@@ -261,7 +263,7 @@ struct Composer<Extra: View>: View {
     /// Left of stop while messages wait: a curved arrow that sends them all into the turn now.
     @ViewBuilder private var steering: some View {
         if let steer, running {
-            Button(action: steer) { glyph("arrow.uturn.forward", Color.ink) }
+            Button { sent = Date(); steer() } label: { glyph("arrow.uturn.forward", Color.ink) }
                 .buttonStyle(.tap)
                 .help("Send the queued messages now")
                 .transition(.scale.combined(with: .opacity))
@@ -270,6 +272,7 @@ struct Composer<Extra: View>: View {
 
     /// Sends, first letting dictation finish so the last words make it in.
     private func submit() {
+        sent = Date()
         #if os(macOS)
         flush()
         #endif
@@ -285,7 +288,7 @@ struct Composer<Extra: View>: View {
 
     private var button: some View {
         Button {
-            if running && !ready { stop() } else { submit() }
+            if running && !ready { if Date().timeIntervalSince(sent) > 1.5 { stop() } } else { submit() }
         } label: {
             let busy = running && !ready
             SwiftUI.Group {

@@ -16,6 +16,8 @@ final class Host {
         var loaded = false
         var last: String?
         var queue: [(String, [File])] = []
+        /// Messages steered into the running turn; checked against the agent's transcript when it ends.
+        var steered: [(String, [File])] = []
         /// Bumped on every change to an item; devices catch up from the last one they saw.
         var rev = 0
         /// Changes whenever the items are rebuilt from the agent, so what devices kept no longer lines up.
@@ -467,6 +469,7 @@ final class Host {
         list()
         do {
             _ = try await conns[s.meta.agent]!.call("_session/steering", ["sessionId": s.native, "prompt": blocks])
+            sessions[id]?.steered += queued
             for ((text, _), (_, shown)) in zip(queued, parts) {
                 add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown)))
             }
@@ -475,6 +478,32 @@ final class Host {
             sessions[id]!.queue = queued + (sessions[id]?.queue ?? [])
             sessions[id]!.meta.queued = queued.map(\.0) + (sessions[id]?.meta.queued ?? [])
             list()
+        }
+    }
+
+    /// The steered messages missing from the agent's own transcript. Only Claude's is read; the others count as delivered.
+    private static func unseen(_ agent: Agent, _ native: String, _ steered: [(String, [File])]) async -> [(String, [File])] {
+        guard agent == .claude else { return [] }
+        try? await Task.sleep(for: .milliseconds(500))
+        let root = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".claude/projects")
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        guard let url = dirs.map({ $0.appending(path: "\(native).jsonl") }).first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        // The tail is enough: the steers went in during this turn.
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 4_000_000 ? size - 4_000_000 : 0)
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return [] }
+        var said: [String] = []
+        for line in text.split(separator: "\n") where line.contains("\"type\":\"user\"") {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let m = d["message"] as? [String: Any] else { continue }
+            if let c = m["content"] as? String { said.append(c) }
+            for b in m["content"] as? [[String: Any]] ?? [] { if let t = b["text"] as? String { said.append(t) } }
+        }
+        return steered.filter { msg in
+            let key = String(msg.0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            return !key.isEmpty && !said.contains { $0.contains(key) }
         }
     }
 
@@ -491,7 +520,7 @@ final class Host {
         }
     }
 
-    private func prompt(_ id: String, _ text: String, _ files: [File] = []) async {
+    private func prompt(_ id: String, _ text: String, _ files: [File] = [], echo: Bool = true) async {
         // A queued message after the adapter restarted: open the session in the new one first.
         if sessions[id]?.loaded == false { await open(id) }
         while loading.contains(id) { try? await Task.sleep(for: .milliseconds(200)) }
@@ -510,7 +539,8 @@ final class Host {
         }
         guard let s = sessions[id], !s.native.isEmpty else { return }
         let (blocks, shown) = Host.content(text, files)
-        add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown)))
+        if echo { add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown))) }
+        sessions[id]!.steered = []
         sessions[id]!.meta.running = true
         sessions[id]!.meta.started = Date()
         sessions[id]!.meta.ended = nil
@@ -541,6 +571,16 @@ final class Host {
         }
         flush()
         list()
+        // A steer the agent took but never put in the conversation (Claude drops one a stop catches in its queue): send it again, already shown.
+        if let s = sessions[id], !s.steered.isEmpty {
+            sessions[id]!.steered = []
+            let lost = await Host.unseen(s.meta.agent, s.native, s.steered)
+            if !lost.isEmpty {
+                Host.log(s.meta.agent, "steer lost, resending \(lost.count) in \(s.native)")
+                await prompt(id, lost.map(\.0).joined(separator: "\n\n"), lost.flatMap(\.1), echo: false)
+                return
+            }
+        }
         if let next = sessions[id]?.queue.first {
             sessions[id]!.queue.removeFirst()
             sessions[id]!.meta.queued.removeFirst()
