@@ -1277,7 +1277,7 @@ struct AskCard: View {
             switch f.kind {
             case .one, .many:
                 VStack(spacing: 0) {
-                    ForEach(f.options, id: \.self) { o in
+                    ForEach(f.options.filter { $0.value != Self.other || note(for: f) == nil }, id: \.self) { o in
                         let on = values[f.key, default: []].contains(o.value)
                         Button { pick(f, o.value) } label: {
                             HStack(alignment: .optionTitle, spacing: Space.m) {
@@ -1301,8 +1301,10 @@ struct AskCard: View {
                         }
                         .buttonStyle(.tap)
                     }
+                    if let note = note(for: f) { other(f, note) }
                 }
             case .text, .number:
+                if !isNote(f) {
                 HStack(spacing: Space.m) {
                     if choices > 0 {
                         Image(systemName: "pencil").font(.system(size: 17)).foregroundStyle(Color.faint).frame(width: 24, alignment: .leading)
@@ -1317,6 +1319,7 @@ struct AskCard: View {
                 .padding(.horizontal, choices > 0 ? Space.xs : Space.m)
                 .padding(.vertical, 12)
                 .background(Color.primary.opacity(choices > 0 ? 0 : 0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
             case .flag:
                 Toggle(f.title, isOn: Binding(get: { values[f.key]?.first == "true" }, set: { values[f.key] = [$0 ? "true" : "false"] }))
                     .tint(Color.brand)
@@ -1324,6 +1327,55 @@ struct AskCard: View {
                     .padding(.vertical, 6)
             }
         }
+    }
+
+    /// Codex's catch-all option, which its note field stands for.
+    static let other = "None of the above"
+    @FocusState private var typing: String?
+
+    /// The free-text answer that goes with a question: Codex's `<key>_note`, Claude's `<key>_custom`, Antigravity's `<key>_other`.
+    private func note(for f: Ask.Field) -> Ask.Field? {
+        guard f.kind == .one || f.kind == .many else { return nil }
+        return ask.fields.first { $0.kind == .text && ["_note", "_custom", "_other"].map { f.key + $0 }.contains($0.key) }
+    }
+
+    private func isNote(_ f: Ask.Field) -> Bool {
+        ask.fields.contains { note(for: $0)?.key == f.key }
+    }
+
+    /// The typed answer as the last option: a circle and a field. Typing picks it (and, for one answer, drops the others).
+    private func other(_ f: Ask.Field, _ note: Ask.Field) -> some View {
+        let text = values[note.key]?.first ?? ""
+        let on = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(alignment: .optionTitle, spacing: Space.m) {
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 21))
+                .foregroundStyle(on ? Color.brand : Color.faint.opacity(0.6))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 24, alignment: .leading)
+                .alignmentGuide(.optionTitle) { $0[VerticalAlignment.center] }
+            TextField("", text: Binding(get: { text }, set: { type(f, note, $0) }), prompt: Text("Other answer").foregroundStyle(Color.faint), axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...4)
+                .focused($typing, equals: note.key)
+                .foregroundStyle(Color.ink)
+                .alignmentGuide(.optionTitle) { $0[VerticalAlignment.center] }
+        }
+        .padding(.horizontal, Space.xs)
+        .padding(.vertical, 10)
+        .contentShape(.rect)
+        .onTapGesture { typing = note.key }
+    }
+
+    private func type(_ f: Ask.Field, _ note: Ask.Field, _ t: String) {
+        values[note.key] = t.isEmpty ? nil : [t]
+        let typed = !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let catchAll = f.options.contains { $0.value == Self.other }
+        var list = values[f.key, default: []]
+        if f.kind == .one, typed { list = [] }
+        list.removeAll { $0 == Self.other }
+        if typed, catchAll { list.append(Self.other) }
+        if list != values[f.key, default: []] { withAnimation(.snappy(duration: 0.15)) { values[f.key] = list } }
     }
 
     private func text(_ f: Ask.Field) -> Binding<String> {
@@ -1337,6 +1389,8 @@ struct AskCard: View {
                 if let i = list.firstIndex(of: v) { list.remove(at: i) } else { list.append(v) }
             } else {
                 list = list == [v] ? [] : [v]
+                // One answer: picking an option drops what was typed.
+                if !list.isEmpty, let n = note(for: f) { values[n.key] = nil }
             }
             values[f.key] = list
         }
@@ -1589,7 +1643,8 @@ struct Markdown: View {
                             }
                             .padding(.horizontal, Space.m)
                             .padding(.vertical, Space.s)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // Every cell fills its row, so the header's tint is one band even when a cell is empty or shorter.
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .background(r == 0 ? Color.fill.opacity(0.6) : Color.clear)
                         }
                     }

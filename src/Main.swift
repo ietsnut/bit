@@ -35,12 +35,9 @@ struct BitApp: App {
             Divider()
             Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
-            // Working agents keep going with the window closed: the mark lights up and counts them, subagents included.
-            let working = Store.shared.metas.reduce(0) { $0 + ($1.running ? 1 : 0) + runningSubs($1).count }
-            // The number goes left of the mark; the menu bar sets the two tight together, so a space gives it room.
-            if working > 0 { Text("\(working) ").monospacedDigit() }
+            // Agents keep working with the window closed: the mark lights up while any do, subagents included.
             Image(nsImage: Delegate.mark)
-                .opacity(working > 0 ? 1 : 0.6)
+                .opacity(Store.shared.metas.contains(where: \.busy) ? 1 : 0.6)
         }
         #else
         main

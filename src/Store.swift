@@ -406,7 +406,13 @@ extension Store {
         var tests = Meta(id: "demo:tests", title: "Fix the flaky checkout test", agent: .codex, dir: home + "atlas", updated: ago(12))
         tests.read = ago(30)
         var ask = Meta(id: "demo:charts", title: "Move the charts to Swift Charts", agent: .claude, dir: home + "pulse", updated: ago(5))
-        ask.ask = Ask(id: "a", message: "Keep the old charts behind a flag?", fields: [])
+        ask.ask = Ask(id: "a", message: "Keep the old charts behind a flag?", fields: [
+            .init(key: "question_0", title: "Old charts", kind: .one, options: [
+                .init(value: "Yes", title: "Yes, behind a flag", about: "Off by default; remove it next release"),
+                .init(value: "No", title: "No, remove them now"),
+            ]),
+            .init(key: "question_0_custom", title: "Other", kind: .text, options: []),
+        ])
         let dark = Meta(id: "demo:dark", title: "Dark mode for the dashboard", agent: .antigravity, dir: home + "pulse", updated: ago(48), read: ago(1))
         var rate = Meta(id: "demo:rate", title: "Rate limits for the public API", agent: .codex, dir: home + "ledger", updated: ago(1), running: true)
         rate.started = ago(9)
@@ -432,7 +438,7 @@ extension Store {
             2. **Merge on reconnect**: changes replay in order; two edits to the same field keep the newest and log the other.
             3. **Conflict banner**: when an edit was overridden, the editor says so and offers to restore it.
 
-            | Case | Before | Now |
+            |  | Before | Now |
             |---|---|---|
             | Edit offline, then sync | Lost on the other device | Merged |
             | Same field on two devices | Last device wins | Newest edit wins, other kept |
