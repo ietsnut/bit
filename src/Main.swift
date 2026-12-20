@@ -29,6 +29,7 @@ struct BitApp: App {
         main.defaultSize(width: 1040, height: 720).windowStyle(.hiddenTitleBar).windowToolbarStyle(.unifiedCompact)
         MenuBarExtra {
             Button("Open Bit") {
+                NSApp.setActivationPolicy(.regular)
                 openWindow(id: "main")
                 NSApp.activate()
             }
@@ -116,20 +117,38 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated { (n.object as? NSWindow).map(Delegate.inset) }
             }
         }
+        for name in [NSWindow.willCloseNotification, NSWindow.didBecomeKeyNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                DispatchQueue.main.async { Delegate.dock() }
+            }
+        }
         DispatchQueue.main.async { NSApp.windows.forEach(Delegate.inset) }
     }
 
-    /// The window buttons sit further in than the system puts them: centered 26 pt from the top, starting 24 pt from the left.
-    /// The sidebar's actions line up with them. AppKit lays them out again on resize, so this runs after each.
+    /// Close and minimize only, tucked into the corner: centered 26 pt from the top and 26 pt from the left, the
+    /// same as the sidebar's actions from its right edge. AppKit lays them out again on resize, so this runs after each.
     static func inset(_ window: NSWindow) {
         guard !window.styleMask.contains(.fullScreen), let close = window.standardWindowButton(.closeButton),
               let bar = close.superview, let container = bar.superview else { return }
         let height: CGFloat = 52
         container.frame = NSRect(x: 0, y: window.frame.height - height, width: window.frame.width, height: height)
-        for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
-            guard let b = window.standardWindowButton(kind) else { continue }
-            b.setFrameOrigin(NSPoint(x: 24 + CGFloat(i) * 20, y: (bar.frame.height - b.frame.height) / 2))
+        // Hiding the zoom button lays the bar out again, after this: place the others once more when it's done.
+        if let zoom = window.standardWindowButton(.zoomButton), !zoom.isHidden {
+            zoom.isHidden = true
+            DispatchQueue.main.async { inset(window) }
         }
+        for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton].enumerated() {
+            guard let b = window.standardWindowButton(kind) else { continue }
+            b.setFrameOrigin(NSPoint(x: 26 - b.frame.width / 2 + CGFloat(i) * 20, y: (bar.frame.height - b.frame.height) / 2))
+        }
+    }
+
+    /// Closing the window leaves no trace but the menu bar mark (the agents keep working in the host); opening it
+    /// brings back the Dock icon.
+    static func dock() {
+        let open = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+        let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
 
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Store.shared.flushDrafts() } }
