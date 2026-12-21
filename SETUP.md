@@ -69,3 +69,4 @@ In `~/Library/Application Support/Bit/` on the Mac:
   ```
 
   Leave out `agents` to give a server to every agent. Claude Code already has your claude.ai connectors, so leave Claude out of any it has. The first time an agent uses a server, Bit opens your browser so you can sign in. Each session gets the server's tools with your next message. Servers that let apps register themselves need only a `url`. For Slack and Google, make an OAuth client of your own: a Slack app with `http://127.0.0.1:47825/callback` as its redirect URL, or a Google Cloud *Desktop app* client in a project with the Gmail API turned on. Tokens are kept in `grants/`; delete a server's file to sign in again.
+- `instructions`: text every agent gets on top of its own system prompt, such as how to reply. Agents that don't take a system prompt over ACP get it at the start of each session's first message instead. Sessions pick up a change as they start, or with your next message.

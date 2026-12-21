@@ -143,7 +143,7 @@ final class Host {
             list()
             Task {
                 do {
-                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp(id, agent)])
+                    let r = try await conns[agent]!.session("session/new", ["cwd": dir, "mcpServers": Host.mcp(id, agent)])
                     guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
                     sessions[id]?.native = sid
                     index["\(agent.rawValue):\(sid)"] = id
@@ -360,7 +360,7 @@ final class Host {
         guard let s = sessions[id], !s.meta.running, !s.native.isEmpty else { return }
         let agent = s.meta.agent
         do {
-            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp(id, agent)])
+            let r = try await conns[agent]!.session("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp(id, agent)])
             guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
             let old = "\(agent.rawValue):\(s.native)", new = "\(agent.rawValue):\(sid)"
             index[old] = nil
@@ -388,13 +388,20 @@ final class Host {
         }
     }
 
-    /// Each session's MCP config as of when it loaded.
+    /// What every agent is told on top of its own system prompt: `instructions` in Application Support/Bit.
+    /// Read each time, so a change reaches sessions as they start or reload.
+    static var instructions: String? {
+        let text = (try? String(contentsOf: Adapters.folder.appending(path: "instructions"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text?.isEmpty == false ? text : nil
+    }
+
+    /// Each session's MCP config and Bit's instructions as of when it loaded.
     private var mcpSeen: [String: String] = [:]
 
     /// The MCP servers a session would load: Bit's connectors as signed in now, and for Claude Code, a folder's
     /// servers: yours, the project's in ~/.claude.json, and its .mcp.json.
     private static func mcpConfig(_ dir: String, _ agent: Agent) -> String {
-        let connectors = Connectors.shared.fingerprint(agent)
+        let connectors = Connectors.shared.fingerprint(agent) + "\n" + (instructions ?? "")
         guard agent == .claude else { return connectors }
         let home = FileManager.default.homeDirectoryForCurrentUser
         func json(_ url: URL) -> [String: Any]? { (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
@@ -420,7 +427,7 @@ final class Host {
             sessions[id]!.items = []
             loading.insert(id)
             do {
-                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id, s.meta.agent)])
+                let r = try await conns[s.meta.agent]!.session("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id, s.meta.agent)])
                 mcpSeen[id] = Host.mcpConfig(s.meta.dir, s.meta.agent)
                 sessions[id]?.meta.settings = Host.settings(r)
                 remember(s.meta.agent, Host.settings(r))
@@ -536,12 +543,18 @@ final class Host {
             list()
             return
         }
-        // MCP servers load when a session starts; if yours changed since, reload it first so it has them.
+        // MCP servers and instructions load when a session starts; if they changed since, reload it first so it has them.
         let now = Host.mcpConfig(s.meta.dir, s.meta.agent)
         if let seen = mcpSeen[id], seen != now { await reload(id) }
         mcpSeen[id] = now
         guard let s = sessions[id], !s.native.isEmpty else { return }
-        let (blocks, shown) = Host.content(text, files)
+        let (content, shown) = Host.content(text, files)
+        var blocks = content
+        let conn = conns[s.meta.agent]!
+        if !conn.systemPrompt, let rules = Host.instructions, !conn.told.contains(s.native) {
+            conn.told.insert(s.native)
+            blocks.insert(["type": "text", "text": "<instructions from Bit>\n\(rules)\n</instructions from Bit>"], at: 0)
+        }
         if echo { add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown))) }
         sessions[id]!.steered = []
         sessions[id]!.meta.running = true
@@ -1135,6 +1148,10 @@ final class Conn {
     private var next = 0
     private var waiting: [Int: CheckedContinuation<Any, Error>] = [:]
     private var ready: Task<Void, Error>?
+    /// Whether the agent takes a `systemPrompt` on session/new and session/load.
+    private(set) var systemPrompt = false
+    /// Sessions told Bit's instructions in their first message, for agents that take no system prompt.
+    var told: Set<String> = []
 
     struct Failure: LocalizedError {
         let errorDescription: String?
@@ -1145,6 +1162,17 @@ final class Conn {
 
     func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         try await start()
+        return try await raw(method, params) as? [String: Any] ?? [:]
+    }
+
+    /// session/new or session/load, with Bit's instructions (see `Host.instructions`) appended to the agent's
+    /// system prompt where it takes one.
+    func session(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        try await start()
+        var params = params
+        if systemPrompt, let text = Host.instructions {
+            params["systemPrompt"] = ["mode": "append", "content": [["type": "text", "text": text]]]
+        }
         return try await raw(method, params) as? [String: Any] ?? [:]
     }
 
@@ -1250,7 +1278,8 @@ final class Conn {
         process = p
         input = stdin.fileHandleForWriting
         guardIt(p)
-        _ = try await raw("initialize", ["protocolVersion": 1, "clientCapabilities": ["elicitation": ["form": [String: Any](), "url": [String: Any]()], "subagents": [String: Any](), "session": ["promptSuggestions": [String: Any]()]]])
+        let hello = try await raw("initialize", ["protocolVersion": 1, "clientCapabilities": ["elicitation": ["form": [String: Any](), "url": [String: Any]()], "subagents": [String: Any](), "session": ["promptSuggestions": [String: Any]()]]])
+        systemPrompt = ((hello as? [String: Any])?["agentCapabilities"] as? [String: Any]).flatMap { $0["sessionCapabilities"] as? [String: Any] }?["systemPrompt"] != nil
     }
 
     private func receive(_ line: String) {
