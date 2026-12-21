@@ -33,23 +33,25 @@ Put the worker's host name (`bit-relay.<you>.workers.dev`) in `Relay.host` in `s
 
 ```sh
 src/install.sh
-open /Applications/Bit.app
 ```
 
-`install.sh` builds Bit, signs it with your Developer ID through Xcode (no certificate needed on the Mac), installs it and restarts the host. Always install that way: a Developer ID signature stays the same from build to build, so macOS keeps Bit's permissions. A development build (`xcodebuild build`) signs differently, and macOS then quietly refuses them, though System Settings still shows them on.
+Run it again after every change. It builds a release of Bit, signs it with your Developer ID through Xcode (no certificate needed on the Mac), installs it in `/Applications`, restarts the host and makes sure no other copy of Bit is registered with macOS. A Developer ID signature stays the same from build to build, so macOS keeps Bit's permissions. A development build (`xcodebuild build`, or Run in Xcode) signs differently, and macOS then quietly refuses them, though System Settings still shows them on. So always install with the script.
 
-On first launch Bit registers its background host (allow it under System Settings › General › Login Items) and asks for Screen Recording and Accessibility, which agents need to use your screen. For Chrome, turn on remote debugging at `chrome://inspect/#remote-debugging` and allow the connection when Chrome asks.
+A copy you build and install yourself needs no notarization. To give one to someone else, run `src/install.sh --notarize`: Xcode has Apple notarize it and staples the ticket, using your Xcode account.
+
+On first launch Bit registers its background host (allow it under System Settings › General › Login Items) and asks for Screen Recording and Accessibility, which agents need to use your screen. Give it Full Disk Access too, or macOS asks each time an agent opens a new folder such as Desktop or Documents. Agents that script apps through `osascript` make macOS ask once per app under Automation. For Chrome, turn on remote debugging at `chrome://inspect/#remote-debugging`. Chrome asks you to allow the connection once each time the host starts.
 
 Restarting the host ends running sessions.
 
 ## 5. iPhone
 
+Pair the phone once: plug it in, tap Trust, tick "Show this iPhone when on Wi-Fi" in Finder, and turn on Settings › Privacy & Security › Developer Mode on the phone. Then, over a cable or Wi-Fi with the phone unlocked:
+
 ```sh
-xcodebuild -scheme Bit -destination generic/platform=iOS -derivedDataPath build/ios build
-xcrun devicectl device install app --device <udid> build/ios/Build/Products/Release-iphoneos/Bit.app
+src/install.sh --iphone
 ```
 
-Or run the `Bit` scheme from Xcode. Open Bit on the phone and scan the pairing code from the Mac app's QR button.
+Open Bit on the phone and scan the pairing code from the Mac app's QR button.
 
 ## 6. Optional
 

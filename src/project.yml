@@ -47,6 +47,8 @@ targets:
     info:
       path: build/iOS.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Bit
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
@@ -80,13 +82,17 @@ targets:
     settings:
       base:
         ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Mac.entitlements
     info:
       path: build/Mac.plist
       properties:
         CFBundleDisplayName: Bit
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         NSScreenCaptureUsageDescription: Agents look at your screen when you ask them to use this Mac.
         NSMicrophoneUsageDescription: Dictate messages.
+        NSAppleEventsUsageDescription: Agents control Chrome and other apps when you ask them to use this Mac.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
   BitDesktop:
     type: tool
@@ -117,6 +123,8 @@ targets:
     info:
       path: build/Widget.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Bit
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -137,6 +145,8 @@ targets:
     info:
       path: build/Notify.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Bit
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
