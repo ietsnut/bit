@@ -30,7 +30,8 @@ xcodebuild -scheme BitMac -configuration Release -archivePath $out/Bit.xcarchive
 xcodebuild -exportArchive -archivePath $out/Bit.xcarchive -exportOptionsPlist $out/export.plist -exportPath $out -allowProvisioningUpdates -quiet
 
 app=$out/Bit.app
-if ! codesign -dvv $app 2>&1 | grep -q "^Authority=Developer ID Application:.*($team)"; then
+signer=$(codesign -dvv $app 2>&1)
+if [[ $signer != *"Authority=Developer ID Application:"*"($team)"* ]]; then
     echo "The export isn't signed with your Developer ID; not installing it, so Bit keeps its permissions." >&2
     exit 1
 fi
@@ -40,18 +41,28 @@ codesign --verify --deep --strict $app
 # so later installs need no password.
 if [[ -e /Applications/Bit.app && ( ! -w /Applications/Bit.app || -n $(find /Applications/Bit.app ! -user $USER -print -quit) ) ]]; then
     echo "Bit.app in /Applications isn't yours; making it yours (once):"
-    sudo chown -R $USER:admin /Applications/Bit.app
+    sudo chown -R "${USER}:admin" /Applications/Bit.app
     sudo chmod -R u+w /Applications/Bit.app
 fi
 rsync -a --delete $app/ /Applications/Bit.app/
 codesign --verify --deep --strict /Applications/Bit.app
 echo "Installed $(defaults read /Applications/Bit.app/Contents/Info CFBundleShortVersionString 2>/dev/null || echo Bit)."
 
-# The host runs from its LaunchAgent (the app's own, or one set up by hand); restart whichever is loaded.
-labels=(${(f)"$(launchctl list | awk '$3 ~ /bit\.host$/ { print $3 }')"})
-if (( ${#labels} == 0 )); then
-    echo "No host is loaded; open Bit to start it."
-    exit 0
+# The host is the app's own launch agent, com.mulholland.bit.host. A hand-made one from before would run a
+# second host next to it: remove it.
+for legacy in ~/Library/LaunchAgents/*bit.host.plist(N); do
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :Label' $legacy 2>/dev/null) == com.mulholland.bit.host ]] && continue
+    echo "Removing the old host agent ${legacy:t}."
+    launchctl bootout gui/$UID $legacy 2>/dev/null || true
+    rm -f $legacy
+done
+
+label=com.mulholland.bit.host
+if launchctl print gui/$UID/$label >/dev/null 2>&1; then
+    echo "Restarting the host."
+    launchctl kickstart -k gui/$UID/$label
+else
+    # Enabled in Login Items but not loaded: registering it again loads and starts it.
+    echo "Starting the host."
+    /Applications/Bit.app/Contents/MacOS/Bit --register-host
 fi
-echo "Restarting the host (${(j:, :)labels})."
-for l in $labels; do launchctl kickstart -k gui/$UID/$l; done

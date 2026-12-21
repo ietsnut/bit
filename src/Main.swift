@@ -9,6 +9,7 @@ enum Main {
     static func main() {
         #if os(macOS)
         if CommandLine.arguments.contains("--host") { Daemon.run() }
+        if CommandLine.arguments.contains("--register-host") { Daemon.reregister() }
         #endif
         BitApp.main()
     }

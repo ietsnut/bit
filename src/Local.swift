@@ -102,5 +102,18 @@ enum Daemon {
     static func start() {
         if service.status != .enabled { try? service.register() }
     }
+
+    /// `Bit --register-host`, for install.sh: registers the host afresh, which loads it in launchd and starts it,
+    /// for when macOS lists it as enabled but never loaded it.
+    static func reregister() -> Never {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            try? await service.unregister()
+            do { try service.register() } catch { FileHandle.standardError.write(Data("Couldn't register the host: \(error.localizedDescription)\n".utf8)) }
+            done.signal()
+        }
+        done.wait()
+        exit(service.status == .enabled ? 0 : 1)
+    }
 }
 #endif
