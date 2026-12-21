@@ -853,6 +853,8 @@ struct Chat: View {
         }
         return out
     }
+    /// Every image in the chat, in order, so the viewer can step through them.
+    private var pictures: [File] { items.flatMap { ($0.files ?? []).filter(\.shown) } }
     private var running: Bool { meta?.running ?? false }
     private var title: String { meta?.title ?? "New session" }
     private var subtitle: String { Bit.folder(meta?.dir ?? dir) }
@@ -982,9 +984,9 @@ struct Chat: View {
             return !urls.isEmpty
         }
         #if os(iOS)
-        .fullScreenCover(item: $viewing) { f in Viewer(file: f) { viewing = nil } }
+        .fullScreenCover(item: $viewing) { f in Viewer(files: pictures, file: f) { viewing = nil } }
         #else
-        .sheet(item: $viewing) { f in Viewer(file: f) { viewing = nil } }
+        .sheet(item: $viewing) { f in Viewer(files: pictures, file: f) { viewing = nil } }
         #endif
         #if os(iOS)
         // Links open in a browser sheet over the chat; on the Mac they go to the default browser as usual.
@@ -1252,19 +1254,46 @@ struct Bubble: View, Equatable {
     }
 }
 
-/// A full-screen image: tap, swipe down, X or Escape closes it.
+/// A full-screen image: tap, swipe down, X or Escape closes it; arrow keys or a sideways swipe step through the chat's images.
 struct Viewer: View {
-    let file: File
+    let files: [File]
     let close: () -> Void
-    @State private var drag: CGFloat = 0
+    @State private var index: Int
+    @State private var drag: CGSize = .zero
+
+    init(files: [File], file: File, close: @escaping () -> Void) {
+        let list = files.contains(file) ? files : [file]
+        self.files = list
+        self.close = close
+        _index = State(initialValue: list.firstIndex(of: file) ?? 0)
+    }
+
+    private func step(_ by: Int) {
+        let next = index + by
+        guard files.indices.contains(next) else { return }
+        withAnimation(.snappy) { index = next; drag = .zero }
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Color.black.opacity(1 - min(0.6, abs(drag) / 400)).ignoresSafeArea()
-            if let image = Pictures.shared.image(file) {
+            Color.black.opacity(1 - min(0.6, abs(drag.height) / 400)).ignoresSafeArea()
+            if let image = Pictures.shared.image(files[index]) {
                 image.resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .offset(y: drag)
+                    .offset(x: drag.width, y: drag.height)
+                    .id(files[index].id)
+            }
+            if files.count > 1 {
+                Text("\(index + 1) / \(files.count)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, Space.m)
+                    .frame(height: 32)
+                    .background(.regularMaterial, in: .capsule)
+                    .padding(Space.l)
+                    .frame(maxWidth: .infinity, alignment: .bottom)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
             }
             Button(action: close) {
                 Image(systemName: "xmark")
@@ -1276,11 +1305,20 @@ struct Viewer: View {
             .buttonStyle(.tap)
             .padding(Space.l)
             .keyboardShortcut(.cancelAction)
+            // Arrow keys, on the Mac and on a keyboard attached to an iPhone or iPad.
+            Button("Previous") { step(-1) }.keyboardShortcut(.leftArrow, modifiers: []).hidden()
+            Button("Next") { step(1) }.keyboardShortcut(.rightArrow, modifiers: []).hidden()
         }
         .contentShape(.rect)
         .onTapGesture(perform: close)
-        .gesture(DragGesture().onChanged { drag = $0.translation.height }.onEnded { g in
-            if abs(g.translation.height) > 120 { close() } else { withAnimation(.snappy) { drag = 0 } }
+        .gesture(DragGesture().onChanged { g in
+            let t = g.translation
+            drag = abs(t.width) > abs(t.height) && files.count > 1 ? CGSize(width: t.width, height: 0) : CGSize(width: 0, height: t.height)
+        }.onEnded { g in
+            let t = g.translation
+            if abs(t.width) > abs(t.height), abs(t.width) > 80 { step(t.width < 0 ? 1 : -1) }
+            else if abs(t.height) > 120 { close() }
+            withAnimation(.snappy) { drag = .zero }
         })
         .presentationBackground(.clear)
         #if os(macOS)
@@ -1604,7 +1642,8 @@ struct Reveal: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !moving)) { t in
-            Markdown(text: live ? visible : text, fade: Fade(stamps: fade, now: t.date))
+            // Only while words fade in; settled, the Mac shows it as one selectable text.
+            Markdown(text: live ? visible : text, fade: moving ? Fade(stamps: fade, now: t.date) : nil)
         }
         .onChange(of: text, initial: true) { target = text.utf8.count }
         .task(id: live) {
@@ -1663,10 +1702,27 @@ struct Markdown: View {
     var body: some View {
         let blocks = Markdown.parse(text)
         VStack(alignment: .leading, spacing: 0) {
+            #if os(macOS)
+            if fade == nil {
+                // Settled text: each run of prose is one native text, so a selection can cross paragraphs and list items.
+                let runs = Markdown.runs(blocks)
+                ForEach(runs.indices, id: \.self) { r in
+                    let run = runs[r]
+                    Group {
+                        if run.count == 1, !Markdown.prose(blocks[run.lowerBound]) { view(blocks[run.lowerBound], run.lowerBound) }
+                        else { Selectable(text: Markdown.native(blocks, run)) }
+                    }
+                    .padding(.top, Markdown.gap(blocks, run.lowerBound))
+                }
+            } else {
+                ForEach(blocks.indices, id: \.self) { i in view(blocks[i], i).padding(.top, Markdown.gap(blocks, i)) }
+            }
+            #else
             ForEach(blocks.indices, id: \.self) { i in
                 // List items sit close together; everything else gets room to breathe.
                 view(blocks[i], i).padding(.top, Markdown.gap(blocks, i))
             }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentTransition(.identity)
@@ -1757,6 +1813,85 @@ struct Markdown: View {
             subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
         }
     }
+
+    #if os(macOS)
+    static func prose(_ b: Block) -> Bool {
+        switch b {
+        case .code, .table: false
+        default: true
+        }
+    }
+
+    /// Blocks grouped into runs of prose, with each code block and table on its own.
+    static func runs(_ blocks: [Block]) -> [Range<Int>] {
+        var out: [Range<Int>] = []
+        for i in blocks.indices {
+            if prose(blocks[i]), let last = out.last, last.upperBound == i, prose(blocks[last.lowerBound]) {
+                out[out.count - 1] = last.lowerBound..<(i + 1)
+            } else {
+                out.append(i..<(i + 1))
+            }
+        }
+        return out
+    }
+
+    /// A run of prose blocks as one attributed string, laid out like the separate views: same gaps, hanging bullets.
+    static func native(_ blocks: [Block], _ run: Range<Int>) -> NSAttributedString {
+        let size: CGFloat = compact ? 16 : 14
+        let font = NSFont.systemFont(ofSize: size), faint = NSColor(Color.faint)
+        let out = NSMutableAttributedString()
+        for i in run {
+            let p = NSMutableParagraphStyle()
+            if i > run.lowerBound { p.paragraphSpacingBefore = gap(blocks, i) }
+            var lead = NSAttributedString(), text: AttributedString, bold = false
+            func hang(_ marker: String, _ indent: CGFloat, _ width: CGFloat) {
+                let at = indent + width
+                p.firstLineHeadIndent = indent
+                p.headIndent = at
+                p.tabStops = [NSTextTab(textAlignment: .left, location: at)]
+                lead = NSAttributedString(string: marker + "\t", attributes: [.font: font, .foregroundColor: faint])
+            }
+            switch blocks[i] {
+            case .heading(let t):
+                text = t; bold = true
+                if i > run.lowerBound { p.paragraphSpacingBefore += 4 }
+            case .paragraph(let t):
+                text = t
+            case .bullet(let t, let indent):
+                text = t
+                hang("•", indent, ("•" as NSString).size(withAttributes: [.font: font]).width + 8)
+            case .number(let n, let t, let indent):
+                text = t
+                hang(n, indent, max(18, (n as NSString).size(withAttributes: [.font: font]).width) + 6)
+            case .code, .table:
+                continue
+            }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            let start = out.length
+            out.append(lead)
+            out.append(inline(text, size: size, bold: bold))
+            out.addAttribute(.paragraphStyle, value: p, range: NSRange(location: start, length: out.length - start))
+        }
+        return out
+    }
+
+    /// Bold, italic, code, strikethrough and links of a parsed paragraph, as AppKit attributes.
+    private static func inline(_ a: AttributedString, size: CGFloat, bold: Bool) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for run in a.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            var font = intent.contains(.code)
+                ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: .regular)
+                : NSFont.systemFont(ofSize: size, weight: bold || intent.contains(.stronglyEmphasized) ? .semibold : .regular)
+            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+            if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let url = run.link { attrs[.link] = url }
+            out.append(NSAttributedString(string: String(a[run.range].characters), attributes: attrs))
+        }
+        return out
+    }
+    #endif
 
     private static func item(_ b: Block) -> Bool {
         switch b {
@@ -1862,6 +1997,54 @@ struct Markdown: View {
         return t
     }
 }
+
+#if os(macOS)
+/// Settled chat text on the Mac: one AppKit text view, so a selection can span every paragraph and list item in it.
+struct Selectable: NSViewRepresentable {
+    let text: NSAttributedString
+
+    func makeNSView(context: Context) -> NSTextView {
+        let v = NSTextView()
+        v.isEditable = false
+        v.isSelectable = true
+        v.drawsBackground = false
+        v.isRichText = true
+        v.textContainerInset = .zero
+        v.textContainer?.lineFragmentPadding = 0
+        v.textContainer?.widthTracksTextView = false
+        v.isVerticallyResizable = false
+        v.isHorizontallyResizable = false
+        v.linkTextAttributes = [.foregroundColor: NSColor(Color.brand), .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]
+        v.delegate = context.coordinator
+        return v
+    }
+
+    func updateNSView(_ v: NSTextView, context: Context) {
+        // By the characters only: the colors in a freshly built string never compare equal, and setting it again
+        // on every redraw (a scroll, focus, another chat updating) would drop the selection.
+        if v.string != text.string { v.textStorage?.setAttributedString(text) }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView v: NSTextView, context: Context) -> CGSize? {
+        guard let box = v.textContainer, let layout = v.layoutManager else { return nil }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 10_000
+        box.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: box)
+        let used = layout.usedRect(for: box)
+        return CGSize(width: proposal.width == nil ? ceil(used.width) : width, height: ceil(used.height))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init) else { return false }
+            Prose.open(url, OpenURLAction { NSWorkspace.shared.open($0) ? .handled : .discarded })
+            return true
+        }
+    }
+}
+#endif
 
 /// Streaming text the way Claude and ChatGPT show it: each new word fades in out of a slight blur.
 /// The renderer notes when each block first had a given number of glyphs, and draws glyphs from
