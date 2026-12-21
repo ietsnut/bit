@@ -79,7 +79,7 @@ targets:
             subpath: Contents/Library/LaunchAgents
     settings:
       base:
-        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_HARDENED_RUNTIME: YES
     info:
       path: build/Mac.plist
       properties:
@@ -97,8 +97,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: bit-desktop
+        SKIP_INSTALL: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.mulholland.bit.desktop
-        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_HARDENED_RUNTIME: YES
   BitWidget:
     type: app-extension
     platform: iOS

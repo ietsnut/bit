@@ -108,8 +108,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !Store.demo {
             if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
-            if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-            if !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
+            // Request once per user. After a denial, desktop tools direct the user to Settings.
+            let defaults = UserDefaults.standard
+            let asked = "didCheckScreenRecordingAtFirstLaunch"
+            if !defaults.bool(forKey: asked) {
+                defaults.set(true, forKey: asked)
+                if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+            }
+            if !defaults.bool(forKey: "didCheckAccessibilityAtFirstLaunch") {
+                defaults.set(true, forKey: "didCheckAccessibilityAtFirstLaunch")
+                if !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
+            }
         }
         for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
                      NSWindow.didExitFullScreenNotification, NSWindow.didEndLiveResizeNotification] {
