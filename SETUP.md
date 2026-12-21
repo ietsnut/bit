@@ -32,15 +32,15 @@ Put the worker's host name (`bit-relay.<you>.workers.dev`) in `Relay.host` in `s
 ## 4. Mac
 
 ```sh
-cd src && xcodegen generate
-xcodebuild -scheme BitMac -derivedDataPath build/dd build
-rsync -a --delete build/dd/Build/Products/Release/Bit.app/ /Applications/Bit.app/
+src/install.sh
 open /Applications/Bit.app
 ```
 
+`install.sh` builds Bit, signs it with your Developer ID through Xcode (no certificate needed on the Mac), installs it and restarts the host. Always install that way: a Developer ID signature stays the same from build to build, so macOS keeps Bit's permissions. A development build (`xcodebuild build`) signs differently, and macOS then quietly refuses them, though System Settings still shows them on.
+
 On first launch Bit registers its background host (allow it under System Settings › General › Login Items) and asks for Screen Recording and Accessibility, which agents need to use your screen. For Chrome, turn on remote debugging at `chrome://inspect/#remote-debugging` and allow the connection when Chrome asks.
 
-After updating the app, the host keeps running the old version until you restart it: `launchctl kickstart -k gui/$UID/<your host label>` (this ends running sessions).
+Restarting the host ends running sessions.
 
 ## 5. iPhone
 
