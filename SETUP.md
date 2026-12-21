@@ -57,3 +57,15 @@ In `~/Library/Application Support/Bit/` on the Mac:
 
 - `openai`: an OpenAI API key, for short notification summaries.
 - `apns`: `<team id>/<key id>/<base64 .p8 key>`, for push notifications (make the key under Certificates, IDs & Profiles › Keys, with APNs).
+- `mcp.json`: remote MCP servers for every agent. The host signs in to each one once and hands every session a fresh token, so agents never sign in themselves:
+
+  ```json
+  {
+    "core": { "url": "https://example.com/mcp", "agents": ["codex", "antigravity"] },
+    "slack": { "url": "https://mcp.slack.com/mcp", "client": "<client id>", "secret": "<client secret>" },
+    "gmail": { "url": "https://gmailmcp.googleapis.com/mcp/v1", "client": "<client id>", "secret": "<client secret>",
+               "scopes": "https://www.googleapis.com/auth/gmail.modify" }
+  }
+  ```
+
+  Leave out `agents` to give a server to every agent. Claude Code already has your claude.ai connectors, so leave Claude out of any it has. The first time an agent uses a server, Bit opens your browser so you can sign in. Each session gets the server's tools with your next message. Servers that let apps register themselves need only a `url`. For Slack and Google, make an OAuth client of your own: a Slack app with `http://127.0.0.1:47825/callback` as its redirect URL, or a Google Cloud *Desktop app* client in a project with the Gmail API turned on. Tokens are kept in `grants/`; delete a server's file to sign in again.

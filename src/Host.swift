@@ -76,6 +76,7 @@ final class Host {
         local.onOpen = { [weak self] in self?.snapshot() }
         UserDefaults.standard.set(Array(mine), forKey: "mine")
         Chrome.shared.start()
+        Connectors.shared.start()
         wire()
         Task { await refresh() }
     }
@@ -142,7 +143,7 @@ final class Host {
             list()
             Task {
                 do {
-                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp(id)])
+                    let r = try await conns[agent]!.call("session/new", ["cwd": dir, "mcpServers": Host.mcp(id, agent)])
                     guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
                     sessions[id]?.native = sid
                     index["\(agent.rawValue):\(sid)"] = id
@@ -228,14 +229,15 @@ final class Host {
 
     static let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
 
-    /// MCP servers every session gets, whichever agent: Bit's desktop (screenshots, clicks, typing) and your own Chrome,
-    /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README).
-    static func mcp(_ id: String) -> [[String: Any]] { [
+    /// MCP servers every session gets, whichever agent: Bit's desktop (screenshots, clicks, typing), your own Chrome,
+    /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README), and the remote
+    /// servers in Bit's mcp.json, signed in to once by the host (see Connectors.swift).
+    static func mcp(_ id: String, _ agent: Agent) -> [[String: Any]] { [
         ["name": "desktop", "command": Bundle.main.bundleURL.appending(path: "Contents/Helpers/bit-desktop").path, "args": [Any](), "env": [Any]()],
         // One shared Chrome connection for every session (see Chrome.swift), so Chrome asks to allow it only once.
         // The session's id in the path says which session opened which tab.
         ["type": "http", "name": "chrome", "url": Chrome.url(id), "headers": [Any]()],
-    ] }
+    ] + Connectors.shared.servers(for: agent) }
 
     /// Whether a session's turn is still going; nil once the session is gone.
     func busy(_ id: String) -> Bool? { sessions[id]?.meta.busy }
@@ -358,7 +360,7 @@ final class Host {
         guard let s = sessions[id], !s.meta.running, !s.native.isEmpty else { return }
         let agent = s.meta.agent
         do {
-            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp(id)])
+            let r = try await conns[agent]!.call("session/new", ["cwd": s.meta.dir, "mcpServers": Host.mcp(id, agent)])
             guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
             let old = "\(agent.rawValue):\(s.native)", new = "\(agent.rawValue):\(sid)"
             index[old] = nil
@@ -386,15 +388,18 @@ final class Host {
         }
     }
 
-    /// Each Claude session's MCP config as of when it loaded.
+    /// Each session's MCP config as of when it loaded.
     private var mcpSeen: [String: String] = [:]
 
-    /// The MCP servers Claude Code would load for a folder: yours, the project's in ~/.claude.json, and its .mcp.json.
-    private static func mcpConfig(_ dir: String) -> String {
+    /// The MCP servers a session would load: Bit's connectors as signed in now, and for Claude Code, a folder's
+    /// servers: yours, the project's in ~/.claude.json, and its .mcp.json.
+    private static func mcpConfig(_ dir: String, _ agent: Agent) -> String {
+        let connectors = Connectors.shared.fingerprint(agent)
+        guard agent == .claude else { return connectors }
         let home = FileManager.default.homeDirectoryForCurrentUser
         func json(_ url: URL) -> [String: Any]? { (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
         let user = json(home.appending(path: ".claude.json"))
-        let parts: [Any] = [user?["mcpServers"] ?? NSNull(),
+        let parts: [Any] = [connectors, user?["mcpServers"] ?? NSNull(),
                             ((user?["projects"] as? [String: Any])?[dir] as? [String: Any])?["mcpServers"] ?? NSNull(),
                             json(URL(filePath: dir).appending(path: ".mcp.json")) ?? NSNull()]
         return (try? JSONSerialization.data(withJSONObject: parts, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -415,8 +420,8 @@ final class Host {
             sessions[id]!.items = []
             loading.insert(id)
             do {
-                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id)])
-                if s.meta.agent == .claude { mcpSeen[id] = Host.mcpConfig(s.meta.dir) }
+                let r = try await conns[s.meta.agent]!.call("session/load", ["sessionId": s.native, "cwd": s.meta.dir, "mcpServers": Host.mcp(id, s.meta.agent)])
+                mcpSeen[id] = Host.mcpConfig(s.meta.dir, s.meta.agent)
                 sessions[id]?.meta.settings = Host.settings(r)
                 remember(s.meta.agent, Host.settings(r))
                 await free(s.meta.agent, s.native, r)
@@ -532,11 +537,9 @@ final class Host {
             return
         }
         // MCP servers load when a session starts; if yours changed since, reload it first so it has them.
-        if s.meta.agent == .claude {
-            let now = Host.mcpConfig(s.meta.dir)
-            if let seen = mcpSeen[id], seen != now { await reload(id) }
-            mcpSeen[id] = now
-        }
+        let now = Host.mcpConfig(s.meta.dir, s.meta.agent)
+        if let seen = mcpSeen[id], seen != now { await reload(id) }
+        mcpSeen[id] = now
         guard let s = sessions[id], !s.native.isEmpty else { return }
         let (blocks, shown) = Host.content(text, files)
         if echo { add(id, Item(kind: .user, text: text, files: shown.isEmpty ? nil : Blobs.stash(shown))) }
