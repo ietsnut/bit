@@ -503,6 +503,10 @@ extension Store {
             tests.result = "Checkout test passes 200 runs in a row"
         }
         metas = [main, tests, ask, dark, page, rate, invoices]
+        // `-many`: more sessions than fit on a screen.
+        if ProcessInfo.processInfo.arguments.contains("-many") {
+            metas += (1...20).map { Meta(id: "demo:\($0)", title: "Older session \($0)", agent: Agent.allCases[$0 % 3], dir: home + "older\($0 / 7)", updated: ago(1000 + Double($0)), read: ago(0)) }
+        }
         // `-long`: a 600-message chat, to measure scrolling and typing in a long session.
         if ProcessInfo.processInfo.arguments.contains("-long") {
             metas.insert(Meta(id: "demo:long", title: "A very long session", agent: .claude, dir: home + "atlas", updated: ago(0)), at: 0)

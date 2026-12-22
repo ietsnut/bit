@@ -639,11 +639,38 @@ struct SubLine: View {
 // MARK: Sessions
 
 #if os(iOS)
+/// The sessions from the bottom up: the newest sits right above the buttons, where your thumb is.
 struct Sessions: View {
     let open: (String) -> Void
+    /// The empty space above a list shorter than the screen, which puts it at the bottom.
+    @State private var gap: CGFloat = 0
+    /// Scrolled to the bottom, or about there: it stays there as sessions come and move.
+    @State private var low = true
+    /// A little above the bottom edge, so the list goes all the way down, its margin included.
+    private static let end = UnitPoint(x: 0.5, y: 0.9)
+    /// Sent down once; coming back from a chat keeps your place.
+    @State private var settled = false
     private var store: Store { .shared }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            list
+                // A list doesn't take a default scroll anchor, so it's sent down once its rows are there.
+                .task {
+                    guard !settled else { return }
+                    for _ in 0..<10 {
+                        if let id = store.metas.first?.id { scroll.scrollTo(id, anchor: Self.end) }
+                        try? await Task.sleep(for: .milliseconds(30))
+                    }
+                    settled = true
+                }
+                .onChange(of: store.metas.first?.id) { _, id in
+                    if low, let id { withAnimation(.snappy) { scroll.scrollTo(id, anchor: Self.end) } }
+                }
+        }
+    }
+
+    private var list: some View {
         List {
             if store.metas.isEmpty || !store.online {
                 Section {
@@ -652,18 +679,27 @@ struct Sessions: View {
                 }
             }
             ForEach(groups, id: \.dir) { g in
-                Group(dir: g.dir, metas: g.metas, open: open)
+                Group(dir: g.dir, metas: g.metas.reversed(), open: open)
             }
+        }
+        .contentMargins(.top, gap, for: .scrollContent)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY < 120 } action: { _, new in low = new }
+        .onScrollGeometryChange(for: CGFloat.self) { g in
+            (g.containerSize.height - g.contentSize.height - g.contentInsets.top - g.contentInsets.bottom).rounded()
+        } action: { _, free in
+            // A list counts its margins as content, so this is what's left on top of the gap it already has.
+            let new = max(0, gap + free)
+            if new != gap { gap = new }
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
         .environment(\.defaultMinListRowHeight, 44)
         .environment(\.defaultMinListHeaderHeight, 0)
-        .contentMargins(.bottom, 90, for: .scrollContent)
+        .contentMargins(.bottom, Space.l, for: .scrollContent)
         .refreshable { store.send(.hello) }
     }
 
-    private var groups: [(dir: String, metas: [Meta])] { Bit.groups(store) }
+    private var groups: [(dir: String, metas: [Meta])] { Bit.groups(store).reversed() }
 }
 #endif
 
