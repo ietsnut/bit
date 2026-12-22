@@ -78,6 +78,7 @@ final class Host {
         Chrome.shared.start()
         Connectors.shared.start()
         wire()
+        watchDesktop()
         Task { await refresh() }
     }
 
@@ -244,8 +245,36 @@ final class Host {
 
     private var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
 
-    /// Project folders, newest first; scanned on refresh rather than every time something changes.
+    /// Project folders, newest first; scanned on refresh and whenever the Desktop's entries change.
     private var folders: [String] = []
+    /// Watches the Desktop itself, so a folder made, cloned, renamed or removed there reaches devices at once.
+    private var watcher: DispatchSourceFileSystemObject?
+    private var rescanning = false
+
+    private func watchDesktop() {
+        let path = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Desktop").path
+        let fd = Darwin.open(path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.rescan() }
+        }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        watcher = source
+    }
+
+    /// Rescans the Desktop's folders a moment after it changes, once for a burst of changes.
+    private func rescan() {
+        guard !rescanning else { return }
+        rescanning = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            folders = await Task.detached { Host.scan() }.value
+            rescanning = false
+            list()
+        }
+    }
 
     nonisolated private static func scan() -> [String] {
         let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
@@ -1307,11 +1336,18 @@ final class Conn {
     }
 }
 
-/// Installs the ACP adapters for Claude Code and Codex into Application Support on first use.
+/// Installs the ACP adapters for Claude Code and Codex into Application Support on first use, and keeps them
+/// current: new models (like a new Opus) appear only once the adapter knows them.
 @MainActor
 enum Adapters {
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Bit")
     private static var install: Task<Void, Error>?
+    /// The latest versions are fetched at most once a day, before an adapter starts, so a running one is never
+    /// swapped out from under itself.
+    private static var updated: Date {
+        get { UserDefaults.standard.object(forKey: "adaptersUpdated") as? Date ?? .distantPast }
+        set { UserDefaults.standard.set(newValue, forKey: "adaptersUpdated") }
+    }
 
     static var env: [String: String] {
         var env = ProcessInfo.processInfo.environment
@@ -1329,12 +1365,18 @@ enum Adapters {
         }
         let bin = folder.appending(path: "node_modules/.bin/" + (agent == .claude ? "claude-agent-acp" : "codex-acp")).path
         let chrome = folder.appending(path: "node_modules/.bin/chrome-devtools-mcp").path
-        if !FileManager.default.fileExists(atPath: bin) || !FileManager.default.fileExists(atPath: chrome) {
-            if install == nil { install = Task { try await npm() } }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: bin) || !fm.fileExists(atPath: chrome) {
+            if install == nil { install = Task { try await npm(); updated = .now } }
             do { try await install!.value } catch {
                 install = nil
                 throw error
             }
+        } else if Date.now.timeIntervalSince(updated) > 86_400 {
+            // An update that fails (offline, npm down) keeps the adapters already there.
+            if install == nil { install = Task { try? await npm(); updated = .now } }
+            try? await install!.value
+            install = nil
         }
         return [bin]
     }
@@ -1358,7 +1400,7 @@ enum Adapters {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let p = Process()
         p.executableURL = URL(filePath: "/bin/zsh")
-        p.arguments = ["-lc", #"exec npm install --silent --prefix "$0" @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp chrome-devtools-mcp"#, folder.path]
+        p.arguments = ["-lc", #"exec npm install --silent --prefix "$0" @agentclientprotocol/claude-agent-acp@latest @agentclientprotocol/codex-acp@latest chrome-devtools-mcp@latest"#, folder.path]
         p.environment = env
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
