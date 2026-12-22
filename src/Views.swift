@@ -827,6 +827,8 @@ struct Chat: View {
     @State private var viewing: File?
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var far = false
+    /// The composer is folded into its button, so the way down sits beside it instead of above.
+    @State private var folded = false
     @State private var subs = false
     #if os(iOS)
     @State private var web: Web?
@@ -895,36 +897,27 @@ struct Chat: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
         .font(Fonts.body)
         .background(Color.surface.ignoresSafeArea())
-        .overlay(alignment: compact ? .bottomTrailing : .bottom) {
-            if far {
-                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: compact ? 16 : 13, weight: .semibold))
-                        .foregroundStyle(Color.ink)
-                        .frame(width: compact ? 48 : 34, height: compact ? 48 : 34)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.tap)
-                #if os(iOS)
-                .glassEffect(.regular.interactive(), in: .circle)
-                #else
-                .background(.ultraThinMaterial, in: .circle)
-                .background(Color.primary.opacity(0.05), in: .circle)
-                .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.3), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-                #endif
-                .padding(.trailing, compact ? Space.l : 0)
-                .padding(.bottom, Space.s)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
+        #if os(iOS)
+        // Above the open composer; beside it once that's folded (below). Each where it is laid out: outside a
+        // view's bounds it would show but not take taps.
+        .overlay(alignment: .bottomTrailing) { down(far && !folded).padding(.trailing, Space.s) }
+        #else
+        .overlay(alignment: .bottom) { down(far).padding(.bottom, Space.s) }
+        #endif
         .overlay {
             if id == nil {
                 Badge(agent: agent, height: 56)
             }
         }
         #if os(iOS)
-        .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { pill; bottom } }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                pill
+                bottom.overlay(alignment: .topTrailing) {
+                    down(far && folded).padding(.trailing, Space.s).padding(.top, Space.s)
+                }
+            }
+        }
         #else
         // A solid band on the Mac, so nothing scrolls into view beside or below the composer.
         // It starts below the composer's rounded top corners, and no fade, so the chat runs right up to its curved edge.
@@ -1009,6 +1002,35 @@ struct Chat: View {
         }
     }
 
+    /// The composer's height on one line, so both buttons match.
+    private static let round: CGFloat = compact ? 52 : 34
+
+    /// Back to the newest message, once you've scrolled away from it.
+    private func down(_ shown: Bool) -> some View {
+        ZStack {
+            if shown {
+                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: compact ? 18 : 13, weight: compact ? .medium : .semibold))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: Self.round, height: Self.round)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.tap)
+                .accessibilityLabel("Scroll to bottom")
+                #if os(iOS)
+                .glass(Self.round / 2)
+                #else
+                .background(.ultraThinMaterial, in: .circle)
+                .background(Color.primary.opacity(0.05), in: .circle)
+                .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.3), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                #endif
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+    }
+
     /// Only while subagents run.
     private var pill: some View {
         let list = runningSubs(meta)
@@ -1029,7 +1051,7 @@ struct Chat: View {
                 AskCard(session: id, ask: ask).id(ask.id)
             } else {
             Isolated {
-            Composer(draft: Bindable(box).text, files: Bindable(box).files, running: running, ready: ready, send: send, stop: stop, steer: (meta?.queued.isEmpty == false && meta?.agent != .antigravity) ? { if let id { store.send(.steer(id: id)) } } : nil, commands: store.commands[meta?.agent ?? agent] ?? [], suggestion: meta?.suggestion) {
+            Composer(draft: Bindable(box).text, files: Bindable(box).files, running: running, ready: ready, send: send, stop: stop, steer: (meta?.queued.isEmpty == false && meta?.agent != .antigravity) ? { if let id { store.send(.steer(id: id)) } } : nil, commands: store.commands[meta?.agent ?? agent] ?? [], suggestion: meta?.suggestion, away: far, folds: { new in withAnimation(.snappy) { folded = new } }) {
                 if let settings = meta?.settings ?? (id == nil ? store.defaults[agent] : nil) {
                     Models(settings: settings) { store.send(.config(id: id, agent: meta?.agent ?? agent, setting: $0, value: $1)) }
                 }
@@ -1256,7 +1278,8 @@ struct Bubble: View, Equatable {
     }
 }
 
-/// A full-screen image: tap, swipe down, X or Escape closes it; arrow keys or a sideways swipe step through the chat's images.
+#if os(macOS)
+/// The Mac's image viewer (the iPhone's is in Viewer.swift): tap, swipe down, X or Escape closes it; arrow keys or a sideways swipe step through the chat's images.
 struct Viewer: View {
     let files: [File]
     let close: () -> Void
@@ -1307,7 +1330,6 @@ struct Viewer: View {
             .buttonStyle(.tap)
             .padding(Space.l)
             .keyboardShortcut(.cancelAction)
-            // Arrow keys, on the Mac and on a keyboard attached to an iPhone or iPad.
             Button("Previous") { step(-1) }.keyboardShortcut(.leftArrow, modifiers: []).hidden()
             Button("Next") { step(1) }.keyboardShortcut(.rightArrow, modifiers: []).hidden()
         }
@@ -1323,11 +1345,10 @@ struct Viewer: View {
             withAnimation(.snappy) { drag = .zero }
         })
         .presentationBackground(.clear)
-        #if os(macOS)
         .frame(minWidth: 700, minHeight: 500)
-        #endif
     }
 }
+#endif
 
 // MARK: Asks
 

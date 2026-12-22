@@ -23,6 +23,10 @@ struct Composer<Extra: View>: View {
     var suggestion: String?
     /// For commands rather than prose: no attachments, autocorrect or capitals.
     var plain = false
+    /// The chat is scrolled up: an empty composer folds into a round button to make room for reading (iPhone).
+    var away = false
+    /// Told when it folds and unfolds.
+    var folds: (Bool) -> Void = { _ in }
     /// The latest suggestion, kept in state so the key monitor (set up once) reads it live.
     @State private var suggested: String?
     @ViewBuilder var extra: Extra
@@ -49,6 +53,7 @@ struct Composer<Extra: View>: View {
     var body: some View {
         #if os(iOS)
         let compact = draft.isEmpty && !focused && files.isEmpty
+        let folded = compact && away && !voice.on
         #else
         let compact = false
         #endif
@@ -103,11 +108,31 @@ struct Composer<Extra: View>: View {
                     }
                 }
             }
+            #if os(iOS)
+            // The same card, only narrower: the field stays, so a tap on the button goes straight to typing.
+            .opacity(folded ? 0 : 1)
+            .allowsHitTesting(!folded)
+            .accessibilityHidden(folded)
+            .frame(width: folded ? 36 : nil, height: folded ? 36 : nil, alignment: .leading)
+            .clipped()
+            .overlay {
+                if folded {
+                    Button { focused = true } label: { glyph("square.and.pencil", Color.ink, 20) }
+                        .buttonStyle(.tap)
+                        .accessibilityLabel("Message")
+                        .transition(.opacity)
+                }
+            }
+            #endif
             .padding(Bit.compact ? Space.s : 6)
             .contentShape(.rect(cornerRadius: Radius.large, style: .continuous))
             .onTapGesture { focused = true }
             #if os(iOS)
-            .glass()
+            .glass(folded ? 26 : Radius.large)
+            .animation(.snappy, value: folded)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: folded) { folds(folded) }
+            .onDisappear { folds(false) }
             #else
             .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
             #endif
@@ -320,9 +345,9 @@ func glyph(_ name: String, _ color: Color, _ size: CGFloat = 18) -> some View {
 }
 
 extension View {
-    func glass() -> some View {
+    func glass(_ radius: CGFloat = Radius.large) -> some View {
         #if os(iOS)
-        glassEffect(.regular.tint(Color.raised.opacity(0.6)), in: RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+        glassEffect(.regular.tint(Color.raised.opacity(0.6)), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
         #else
         background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
