@@ -9,7 +9,7 @@ import SystemConfiguration
 final class Host {
     static var shared: Host!
 
-    private struct Live {
+    struct Live {
         var meta: Meta
         var native: String
         var items: [Item] = []
@@ -24,16 +24,23 @@ final class Host {
         var epoch = UUID().uuidString
     }
 
-    private var sessions: [String: Live] = [:]
+    var sessions: [String: Live] = [:]
     /// Subagent sessions the agents announced over ACP, `agent:childSessionId` → the parent's id in `sessions`.
     private var children: [String: String] = [:]
     /// Titles you gave sessions; they win over the agent's own, and cover agents that can't rename.
-    private var titles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:] {
+    var titles: [String: String] = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(titles, forKey: "titles") }
     }
     /// Each agent's slash commands, from its last `available_commands_update`, kept across restarts.
     private var commands: [Agent: [Command]] = (UserDefaults.standard.data(forKey: "commands"))
         .flatMap { try? JSONDecoder().decode([Agent: [Command]].self, from: $0) } ?? [:]
+    /// Sends and new chats under way per session, so one between turns doesn't look finished (see Tools.swift).
+    var active: [String: Int] = [:]
+    /// Chats whose reply goes back to other chats: the chat → the chats that messaged it.
+    var owed: [String: Set<String>] = [:]
+    /// Chats with a task watching for their reply, and the replies a `wait` call is about to return itself.
+    var watched: Set<String> = []
+    var awaited: [String: [String]] = [:]
     private var index: [String: String] = [:]
     /// Sessions Bit started (`agent:sessionId`); the agents' other sessions, from their CLIs and apps, aren't shown.
     /// The first time, the sessions you'd already opened or renamed in Bit count as Bit's.
@@ -41,7 +48,7 @@ final class Host {
         ?? Array((UserDefaults.standard.dictionary(forKey: "read") ?? [:]).keys) + Array((UserDefaults.standard.dictionary(forKey: "titles") ?? [:]).keys)) {
         didSet { UserDefaults.standard.set(Array(mine), forKey: "mine") }
     }
-    private var loading: Set<String> = []
+    var loading: Set<String> = []
     /// Items to send whole, and text appended to items since the last flush.
     private var dirty: [String: Set<String>] = [:]
     private var grown: [String: [String: (at: Int, text: String)]] = [:]
@@ -138,20 +145,10 @@ final class Host {
             list()
         case .create(let id, let agent, let dir, let text, let files):
             guard sessions[id] == nil else { return }
-            let title = text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? "New"
-            sessions[id] = Live(meta: Meta(id: id, title: title, agent: agent, dir: dir), native: "", loaded: true)
-            emit(.session(id: id, items: [], epoch: sessions[id]!.epoch, rev: 0))
-            list()
-            Task {
+            place(id, agent, dir, text)
+            track(id) { [self] in
                 do {
-                    let r = try await conns[agent]!.session("session/new", ["cwd": dir, "mcpServers": Host.mcp(id, agent)])
-                    guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
-                    sessions[id]?.native = sid
-                    index["\(agent.rawValue):\(sid)"] = id
-                    mine.insert("\(agent.rawValue):\(sid)")
-                    sessions[id]?.meta.settings = Host.settings(r)
-                    await free(agent, sid, r)
-                    await apply(id)
+                    try await begin(id)
                     await prompt(id, text, files)
                 } catch {
                     add(id, Item(kind: .user, text: text))
@@ -164,7 +161,7 @@ final class Host {
                 Task { await clear(id) }
                 return
             }
-            Task {
+            track(id) { [self] in
                 if sessions[id]?.loaded == false { await open(id) }
                 await prompt(id, text, files)
             }
@@ -214,6 +211,38 @@ final class Host {
         }
     }
 
+    /// Runs work that leads to a turn, counting the session as active until it's done.
+    func track(_ id: String, _ work: @escaping @MainActor () async -> Void) {
+        active[id, default: 0] += 1
+        Task {
+            await work()
+            active[id] = active[id].flatMap { $0 > 1 ? $0 - 1 : nil }
+        }
+    }
+
+    /// A new chat, shown at once; `begin` starts its session in the agent.
+    func place(_ id: String, _ agent: Agent, _ dir: String, _ text: String) {
+        let title = text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? "New"
+        sessions[id] = Live(meta: Meta(id: id, title: title, agent: agent, dir: dir), native: "", loaded: true)
+        emit(.session(id: id, items: [], epoch: sessions[id]!.epoch, rev: 0))
+        list()
+    }
+
+    func begin(_ id: String) async throws {
+        guard let meta = sessions[id]?.meta else { return }
+        let agent = meta.agent
+        let r = try await conns[agent]!.session("session/new", ["cwd": meta.dir, "mcpServers": Host.mcp(id, agent)])
+        guard let sid = r["sessionId"] as? String else { throw Conn.Failure("No session") }
+        sessions[id]?.native = sid
+        index["\(agent.rawValue):\(sid)"] = id
+        mine.insert("\(agent.rawValue):\(sid)")
+        // After a host restart the session is listed under its new id; a title you gave it comes along.
+        if let t = titles[id] { titles["\(agent.rawValue):\(sid)"] = t }
+        sessions[id]?.meta.settings = Host.settings(r)
+        await free(agent, sid, r)
+        await apply(id)
+    }
+
     // MARK: Relay
 
     private func remote(_ e: Relay.Envelope) {
@@ -231,19 +260,20 @@ final class Host {
     static let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
 
     /// MCP servers every session gets, whichever agent: Bit's desktop (screenshots, clicks, typing), your own Chrome,
-    /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README), and the remote
-    /// servers in Bit's mcp.json, signed in to once by the host (see Connectors.swift).
+    /// through Google's Chrome DevTools MCP attached to the Chrome you have open (see the README), Bit itself (the
+    /// other chats, see Tools.swift), and the remote servers in Bit's mcp.json, signed in to once by the host (see Connectors.swift).
     static func mcp(_ id: String, _ agent: Agent) -> [[String: Any]] { [
         ["name": "desktop", "command": Bundle.main.bundleURL.appending(path: "Contents/Helpers/bit-desktop").path, "args": [Any](), "env": [Any]()],
         // One shared Chrome connection for every session (see Chrome.swift), so Chrome asks to allow it only once.
         // The session's id in the path says which session opened which tab.
         ["type": "http", "name": "chrome", "url": Chrome.url(id), "headers": [Any]()],
+        ["type": "http", "name": "bit", "url": Tools.url(id), "headers": [Any]()],
     ] + Connectors.shared.servers(for: agent) }
 
     /// Whether a session's turn is still going; nil once the session is gone.
     func busy(_ id: String) -> Bool? { sessions[id]?.meta.busy }
 
-    private var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
+    var metas: [Meta] { Array(sessions.values.map(\.meta).sorted { $0.updated > $1.updated }.prefix(80)) }
 
     /// Project folders, newest first; scanned on refresh and whenever the Desktop's entries change.
     private var folders: [String] = []
@@ -289,7 +319,7 @@ final class Host {
     }
 
     /// Folders sessions ran in, most recent first, then the rest.
-    private var dirs: [String] {
+    var dirs: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var used = Set<String>(), recent: [String] = []
         // Only Desktop folders: agents make worktrees and scratch copies elsewhere, which aren't projects.
@@ -299,7 +329,7 @@ final class Host {
     }
 
     /// Something about the sessions changed; the next flush sends whichever metas differ.
-    private func list() {
+    func list() {
         listed = true
         schedule()
     }
@@ -449,7 +479,7 @@ final class Host {
         await open(id)
     }
 
-    private func load(_ id: String) async {
+    func load(_ id: String) async {
         guard let s = sessions[id] else { return }
         if !s.loaded {
             sessions[id]!.loaded = true
@@ -500,7 +530,7 @@ final class Host {
     }
 
     /// Steering: the queued messages go into the running turn now, where the agent supports it (Claude and Codex).
-    private func steer(_ id: String) async {
+    func steer(_ id: String) async {
         guard let s = sessions[id], s.meta.running, !s.queue.isEmpty, s.meta.agent != .antigravity, !s.native.isEmpty else { return }
         let queued = s.queue
         let parts = queued.map { Host.content($0.0, $0.1) }
@@ -536,11 +566,12 @@ final class Host {
         try? handle.seek(toOffset: size > 4_000_000 ? size - 4_000_000 : 0)
         guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return [] }
         var said: [String] = []
-        for line in text.split(separator: "\n") where line.contains("\"type\":\"user\"") {
-            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let m = d["message"] as? [String: Any] else { continue }
-            if let c = m["content"] as? String { said.append(c) }
-            for b in m["content"] as? [[String: Any]] ?? [] { if let t = b["text"] as? String { said.append(t) } }
+        // A steer taken in between tool calls is a `queued_command` attachment; one that got a turn of its own, a user message.
+        for line in text.split(separator: "\n") where line.contains("\"type\":\"user\"") || line.contains("\"type\":\"queued_command\"") {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            let content = (d["message"] as? [String: Any])?["content"] ?? (d["attachment"] as? [String: Any])?["prompt"]
+            if let c = content as? String { said.append(c) }
+            for b in content as? [[String: Any]] ?? [] { if let t = b["text"] as? String { said.append(t) } }
         }
         return steered.filter { msg in
             let key = String(msg.0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
@@ -561,7 +592,7 @@ final class Host {
         }
     }
 
-    private func prompt(_ id: String, _ text: String, _ files: [File] = [], echo: Bool = true) async {
+    func prompt(_ id: String, _ text: String, _ files: [File] = [], echo: Bool = true) async {
         // A queued message after the adapter restarted: open the session in the new one first.
         if sessions[id]?.loaded == false { await open(id) }
         while loading.contains(id) { try? await Task.sleep(for: .milliseconds(200)) }
@@ -606,7 +637,8 @@ final class Host {
             // "On it" with subagents still working isn't news: the push waits until everything is done.
             if s.meta.busy { held.insert(id) } else {
                 held.remove(id)
-                alert(s.meta.title, last.text, id, s.meta.agent)
+                // A reply another agent asked for goes to that agent, not to your phone.
+                if owed[id] == nil { alert(s.meta.title, last.text, id, s.meta.agent) }
             }
         }
         if sessions[id]?.meta.agent == .antigravity { Task { await gravity() } }
@@ -638,7 +670,7 @@ final class Host {
     /// The agent's default pick per setting, applied to every new session.
     private var chosen: [String: [String: String]] = UserDefaults.standard.dictionary(forKey: "chosen") as? [String: [String: String]] ?? [:]
     /// What new sessions of each agent offer, so a new chat can show the picker before it exists.
-    private var defaults: [Agent: [Setting]] = (UserDefaults.standard.data(forKey: "defaults")).flatMap { try? JSONDecoder().decode([Agent: [Setting]].self, from: $0) } ?? [:]
+    var defaults: [Agent: [Setting]] = (UserDefaults.standard.data(forKey: "defaults")).flatMap { try? JSONDecoder().decode([Agent: [Setting]].self, from: $0) } ?? [:]
 
     static func settings(_ r: [String: Any]) -> [Setting]? {
         guard let list = r["configOptions"] as? [[String: Any]] else { return nil }
@@ -692,7 +724,7 @@ final class Host {
         list()
     }
 
-    private func set(_ id: String, _ setting: String, _ value: String) async {
+    func set(_ id: String, _ setting: String, _ value: String) async {
         guard let s = sessions[id] else { return }
         if let r = try? await conns[s.meta.agent]!.call("session/set_config_option", ["sessionId": s.native, "configId": setting, "value": value]), let settings = Host.settings(r) {
             sessions[id]?.meta.settings = settings
@@ -703,7 +735,7 @@ final class Host {
     // MARK: Alerts
 
     /// Sessions whose turn ended while subagents still worked; they get their push once all is quiet.
-    private var held: Set<String> = []
+    var held: Set<String> = []
     private var releasing: Set<String> = []
 
     /// Waits until the session has said nothing new for a few seconds (the agent often wraps up after its subagents),
@@ -722,7 +754,7 @@ final class Host {
                 let now = "\(s.items.count):\(last.count)"
                 if now == seen {
                     held.remove(id)
-                    if !last.isEmpty { alert(s.meta.title, last, id, s.meta.agent) }
+                    if !last.isEmpty, owed[id] == nil { alert(s.meta.title, last, id, s.meta.agent) }
                     return
                 }
                 seen = now
@@ -782,7 +814,7 @@ final class Host {
     private var meters: [Agent: [Usage]] = Dictionary(uniqueKeysWithValues: Agent.allCases.compactMap { a in
         UserDefaults.standard.data(forKey: "usage." + a.rawValue).flatMap { try? JSONDecoder().decode([Usage].self, from: $0) }.map { (a, $0) }
     })
-    private var usage: [Usage] { Agent.allCases.flatMap { meters[$0] ?? [] } }
+    var usage: [Usage] { Agent.allCases.flatMap { meters[$0] ?? [] } }
 
     /// Antigravity reports usage through its CLI: per model group, a weekly and a 5-hour limit.
     private func gravity() async {
@@ -1284,7 +1316,9 @@ final class Conn {
         p.standardInput = stdin
         p.standardOutput = stdout
         log("starting")
-        p.standardError = (try? FileHandle(forWritingTo: logURL)).map { _ = try? $0.seekToEnd(); return $0 } ?? FileHandle.nullDevice
+        // Appending, so the adapter's output and Bit's own lines never overwrite each other.
+        let errors = Darwin.open(logURL.path, O_WRONLY | O_APPEND | O_CLOEXEC)
+        p.standardError = errors >= 0 ? FileHandle(fileDescriptor: errors, closeOnDealloc: true) : FileHandle.nullDevice
         let lines = Lines { [weak self] line in Task { @MainActor in self?.receive(line) } }
         stdout.fileHandleForReading.readabilityHandler = { h in lines.feed(h.availableData) }
         p.terminationHandler = { [weak self] p in

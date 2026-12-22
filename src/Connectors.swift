@@ -129,6 +129,12 @@ final class Connectors {
         let url = URLComponents(string: "http://127.0.0.1" + r.path)
         let path = url?.path ?? ""
         if path == "/callback" { return await finish(url?.queryItems ?? []) }
+        // Bit's own server, for the session named in the path (see Tools.swift).
+        if let session = Tools.session(path) {
+            guard r.method == "POST" else { return (r.method == "DELETE" ? 200 : 405, [:], nil) }
+            guard let out = await Tools.answer(session, r.body) else { return (202, [:], nil) }
+            return (200, ["Content-Type": "application/json"], out)
+        }
         let name = String(path.dropFirst()).removingPercentEncoding ?? ""
         guard let server = config[name] else { return (404, [:], nil) }
         // No standing stream from the server: Bit passes on requests and their answers only.
