@@ -430,7 +430,9 @@ extension Store {
         main.activity = "Running the sync tests"
         main.context = 34
         main.settings = [model, effort]
-        main.subagents = [Sub(id: "s1", name: "Explore", about: "Find every place that writes to the document store", activity: "Reading Store/Document.swift")]
+        main.subagents = [Sub(id: "s1", name: "Explore", about: "Find every place that writes to the document store", activity: "Reading Store/Document.swift", started: ago(2)),
+                          Sub(id: "s2", name: "Tests", about: "Cover merges after a long time offline", activity: "Writing SyncTests.swift", started: ago(1)),
+                          Sub(id: "s3", name: "Review", about: "Check the conflict rules", activity: "Reading Sync/Merge.swift", started: ago(1))]
         var tests = Meta(id: "demo:tests", title: "Fix the flaky checkout test", agent: .codex, dir: home + "atlas", updated: ago(12))
         tests.read = ago(30)
         var ask = Meta(id: "demo:charts", title: "Move the charts to Swift Charts", agent: .claude, dir: home + "pulse", updated: ago(5))

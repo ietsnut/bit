@@ -75,10 +75,12 @@ struct Dot: View {
 /// Core Animation runs them, outside SwiftUI, so they cost the app nothing per frame.
 struct Lava: View {
     var size: CGFloat = 18
+    /// Four dots in a square that brighten in turn, going round.
+    var grid = false
     @Environment(\.self) private var env
 
     var body: some View {
-        Dots(color: Color.muted.resolve(in: env).cgColor).frame(width: size, height: size)
+        Dots(color: Color.muted.resolve(in: env).cgColor, grid: grid).frame(width: size, height: size)
     }
 }
 
@@ -86,23 +88,29 @@ final class DotsLayer: CALayer {
     var color: CGColor = .init(gray: 0.5, alpha: 1) { didSet { dots.forEach { $0.backgroundColor = color } } }
     private var dots: [CALayer] = []
 
-    override init() {
+    private let grid: Bool
+
+    init(grid: Bool) {
+        self.grid = grid
         super.init()
-        dots = (0..<3).map { _ in CALayer() }
+        dots = (0..<(grid ? 4 : 3)).map { _ in CALayer() }
         dots.forEach(addSublayer)
     }
-    override init(layer: Any) { super.init(layer: layer) }
+    override init(layer: Any) { grid = (layer as? DotsLayer)?.grid ?? false; super.init(layer: layer) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func layoutSublayers() {
         super.layoutSublayers()
-        let w = bounds.width, r = w * 0.1, gap = w * 0.32
+        let w = bounds.width, r = w * (grid ? 0.15 : 0.1), gap = w * (grid ? 0.46 : 0.32)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (i, d) in dots.enumerated() {
             d.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
             d.cornerRadius = r
-            d.position = CGPoint(x: w / 2 + CGFloat(i - 1) * gap, y: bounds.midY)
+            d.position = grid
+                // Round the square, so the glow travels in a circle.
+                ? CGPoint(x: w / 2 + (i == 1 || i == 2 ? gap : -gap) / 2, y: bounds.midY + (i < 2 ? -gap : gap) / 2)
+                : CGPoint(x: w / 2 + CGFloat(i - 1) * gap, y: bounds.midY)
             d.backgroundColor = color
         }
         CATransaction.commit()
@@ -111,7 +119,7 @@ final class DotsLayer: CALayer {
 
     /// (Re)starts the bounce; iOS drops layer animations when the app goes to the background.
     func animate() {
-        let w = bounds.width, beat = 0.625
+        let w = bounds.width, beat = grid ? 1.2 : 0.625
         #if os(macOS)
         let up = w * 0.1
         #else
@@ -124,7 +132,7 @@ final class DotsLayer: CALayer {
             let glow = CAKeyframeAnimation(keyPath: "opacity")
             glow.values = [0.45, 1, 0.45, 0.45]
             let g = CAAnimationGroup()
-            g.animations = [rise, glow]
+            g.animations = grid ? [glow] : [rise, glow]
             for k in [rise, glow] {
                 k.keyTimes = [0, 0.25, 0.5, 1]
                 k.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .linear)]
@@ -134,7 +142,7 @@ final class DotsLayer: CALayer {
             g.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 12)
             g.repeatCount = .infinity
             g.isRemovedOnCompletion = false
-            g.beginTime = d.convertTime(CACurrentMediaTime(), from: nil) + Double(i) * 0.18 * beat
+            g.beginTime = d.convertTime(CACurrentMediaTime(), from: nil) + Double(i) * (grid ? 0.25 : 0.18) * beat
             g.fillMode = .backwards
             d.opacity = 0.45
             d.add(g, forKey: "bounce")
@@ -145,10 +153,12 @@ final class DotsLayer: CALayer {
 #if os(macOS)
 struct Dots: NSViewRepresentable {
     let color: CGColor
+    let grid: Bool
     final class View: NSView {
-        let dots = DotsLayer()
-        override init(frame: NSRect) {
-            super.init(frame: frame)
+        let dots: DotsLayer
+        init(grid: Bool) {
+            dots = DotsLayer(grid: grid)
+            super.init(frame: .zero)
             wantsLayer = true
             layer?.addSublayer(dots)
         }
@@ -159,16 +169,18 @@ struct Dots: NSViewRepresentable {
         }
         override func viewDidMoveToWindow() { dots.animate() }
     }
-    func makeNSView(context: Context) -> View { View() }
+    func makeNSView(context: Context) -> View { View(grid: grid) }
     func updateNSView(_ v: View, context: Context) { v.dots.color = color }
 }
 #else
 struct Dots: UIViewRepresentable {
     let color: CGColor
+    let grid: Bool
     final class View: UIView {
-        let dots = DotsLayer()
-        override init(frame: CGRect) {
-            super.init(frame: frame)
+        let dots: DotsLayer
+        init(grid: Bool) {
+            dots = DotsLayer(grid: grid)
+            super.init(frame: .zero)
             isUserInteractionEnabled = false
             layer.addSublayer(dots)
             NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -181,7 +193,7 @@ struct Dots: UIViewRepresentable {
         override func didMoveToWindow() { dots.animate() }
         @objc private func back() { dots.animate() }
     }
-    func makeUIView(context: Context) -> View { View() }
+    func makeUIView(context: Context) -> View { View(grid: grid) }
     func updateUIView(_ v: View, context: Context) { v.dots.color = color }
 }
 #endif

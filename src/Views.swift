@@ -527,18 +527,44 @@ struct Meter: View {
 /// A session's running subagents; finished ones never show.
 @MainActor func runningSubs(_ meta: Meta?) -> [Sub] { (meta?.subagents ?? []).filter { !$0.done } }
 
-/// The chat's top-right control: how many subagents are running, turning while they work.
-struct SubsButton: View {
+/// The pill above the composer: how many subagents are running. It opens the list, a sheet on iPhone and a popover on the Mac.
+struct SubsPill: View {
     let list: [Sub]
+    @Binding var open: Bool
 
     var body: some View {
-        HStack(spacing: 5) {
-            Lava(size: 16)
-            Text("\(list.count)").font(.subheadline.weight(.semibold)).monospacedDigit()
-                .contentTransition(.numericText())
+        Button { open.toggle() } label: {
+            HStack(spacing: Space.s) {
+                Lava(size: compact ? 16 : 14, grid: true)
+                Text("\(list.count) \(list.count == 1 ? "subagent" : "subagents") running")
+                    .font(.system(size: compact ? 15 : 13, weight: .medium)).monospacedDigit()
+                    .contentTransition(.numericText())
+                Image(systemName: "chevron.right")
+                    .font(.system(size: compact ? 12 : 10, weight: .semibold)).foregroundStyle(Color.faint)
+                    .padding(.leading, 2)
+            }
+            .foregroundStyle(list.contains { $0.waiting == true } ? Color.brand : Color.ink)
+            .padding(.horizontal, compact ? 16 : 14)
+            .frame(height: compact ? 44 : 34)
+            .contentShape(.capsule)
         }
-        .foregroundStyle(list.contains { $0.waiting == true } ? Color.brand : Color.ink)
+        .buttonStyle(.tap)
+        .glassEffect(.regular.interactive(), in: .capsule)
         .animation(.snappy, value: list.count)
+        #if os(macOS)
+        .popover(isPresented: $open, arrowEdge: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(list) { SubLine(sub: $0).padding(.horizontal, Space.xs) }
+                }
+                .padding(Space.m)
+            }
+            .frame(width: 360)
+            .frame(maxHeight: 420)
+            .fixedSize(horizontal: false, vertical: true)
+            .animation(.snappy, value: list)
+        }
+        #endif
     }
 }
 
@@ -563,38 +589,6 @@ struct SubsSheet: View {
         .presentationDetents([.medium, .large])
         .presentationBackground(Color.surface)
         .onChange(of: list.isEmpty) { if list.isEmpty { dismiss() } }
-    }
-}
-
-#else
-/// The Mac's control at the chat's top right: a glass capsule that opens a popover listing the running subagents.
-struct SubsFloat: View {
-    let meta: Meta?
-    @State private var open = false
-
-    var body: some View {
-        let list = runningSubs(meta)
-        if !list.isEmpty {
-            Button { open.toggle() } label: {
-                SubsButton(list: list).padding(.horizontal, 14).frame(height: 36).contentShape(.rect)
-            }
-            .buttonStyle(.tap)
-            .help("Subagents")
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .transition(.scale.combined(with: .opacity))
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(list) { SubLine(sub: $0).padding(.horizontal, Space.xs) }
-                    }
-                    .padding(Space.m)
-                }
-                .frame(width: 360)
-                .frame(maxHeight: 420)
-                .fixedSize(horizontal: false, vertical: true)
-                .animation(.snappy, value: list)
-            }
-        }
     }
 }
 #endif
@@ -927,18 +921,17 @@ struct Chat: View {
                 Badge(agent: agent, height: 56)
             }
         }
-        #if os(macOS)
-        .overlay(alignment: .topTrailing) {
-            SubsFloat(meta: meta).padding(Space.m)
-        }
-        .animation(.snappy, value: runningSubs(meta).count)
-        #endif
         #if os(iOS)
-        .safeAreaBar(edge: .bottom, spacing: 0) { bottom }
+        .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { pill; bottom } }
         #else
         // A solid band on the Mac, so nothing scrolls into view beside or below the composer.
         // It starts below the composer's rounded top corners, and no fade, so the chat runs right up to its curved edge.
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottom.background(alignment: .bottom) { Color.surface.padding(.top, Space.s + Radius.large) } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                pill
+                bottom.background(alignment: .bottom) { Color.surface.padding(.top, Space.s + Radius.large) }
+            }
+        }
         .scrollEdgeEffectHidden(true, for: .bottom)
         #endif
         #if os(iOS)
@@ -957,19 +950,12 @@ struct Chat: View {
                 }
                 .foregroundStyle(Color.ink)
                 // Capped so the bar never runs out of room and folds the title into a "…" menu.
-                .frame(maxWidth: runningSubs(meta).isEmpty ? 270 : 200, alignment: .leading)
+                .frame(maxWidth: 270, alignment: .leading)
                 .fixedSize()
                 }
                 .buttonStyle(.tap)
             }
             .sharedBackgroundVisibility(.hidden)
-            // Only while subagents run.
-            if !runningSubs(meta).isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { subs = true } label: { SubsButton(list: runningSubs(meta)) }
-                        .accessibilityLabel("Subagents")
-                }
-            }
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(isPresented: $subs) { if let id { SubsSheet(id: id) } }
@@ -1019,6 +1005,20 @@ struct Chat: View {
             if dir.isEmpty { dir = folder ?? store.dirs.first ?? "" }
             if let start { agent = start }
         }
+    }
+
+    /// Only while subagents run.
+    private var pill: some View {
+        let list = runningSubs(meta)
+        return ZStack {
+            if !list.isEmpty {
+                SubsPill(list: list, open: $subs)
+                    .padding(.top, Space.s)
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: list.isEmpty)
+        .onChange(of: list.isEmpty) { if list.isEmpty { subs = false } }
     }
 
     private var bottom: some View {
