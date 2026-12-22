@@ -850,6 +850,8 @@ struct Chat: View {
     /// Every image in the chat, in order, so the viewer can step through them.
     private var pictures: [File] { items.flatMap { ($0.files ?? []).filter(\.shown) } }
     private var running: Bool { meta?.running ?? false }
+    /// Codex only waits on its subagents: the pill already says so, so the status line under the chat goes.
+    private var waiting: Bool { ["Wait for agent activity", "wait"].contains(meta?.activity) && !runningSubs(meta).isEmpty }
     private var title: String { meta?.title ?? "New session" }
     private var subtitle: String { Bit.folder(meta?.dir ?? dir) }
 
@@ -876,7 +878,7 @@ struct Chat: View {
                     }
                     .buttonStyle(Press())
                 }
-                if meta?.ask == nil, running {
+                if meta?.ask == nil, running, !waiting {
                     Thinking(started: meta?.started, activity: meta?.activity)
                 }
             }
