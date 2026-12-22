@@ -62,6 +62,8 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSUserActivityTypes: [INSendMessageIntent]
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
   BitMac:
     type: application
     platform: macOS
@@ -111,7 +113,7 @@ targets:
     platform: iOS
     sources:
       - path: .
-        includes: [Widget.swift, Model.swift, Theme.swift, Assets.xcassets]
+        includes: [Widget.swift, Live.swift, Model.swift, Theme.swift, Assets.xcassets]
     settings:
       base:
         PRODUCT_NAME: BitWidget

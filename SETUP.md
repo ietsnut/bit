@@ -58,7 +58,7 @@ Open Bit on the phone and scan the pairing code from the Mac app's QR button.
 In `~/Library/Application Support/Bit/` on the Mac:
 
 - `openai`: an OpenAI API key, for short notification summaries.
-- `apns`: `<team id>/<key id>/<base64 .p8 key>`, for push notifications (make the key under Certificates, IDs & Profiles › Keys, with APNs).
+- `apns`: `<team id>/<key id>/<base64 .p8 key>`, for push notifications and for the Live Activity to start and update while Bit is closed (make the key under Certificates, IDs & Profiles › Keys, with APNs).
 - `mcp.json`: remote MCP servers for every agent. The host signs in to each one once and hands every session a fresh token, so agents never sign in themselves:
 
   ```json

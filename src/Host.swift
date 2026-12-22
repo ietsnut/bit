@@ -183,6 +183,8 @@ final class Host {
             shell.clear()
         case .device(let token, let sandbox):
             Push.shared.add(token, sandbox)
+        case .live(let device, let start, let update, let sandbox):
+            Lives.shared.add(device, start, update, sandbox)
         case .rename(let id, let title):
             let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, let s = sessions[id] else { return }
@@ -623,11 +625,15 @@ final class Host {
         sessions[id]!.meta.updated = Date()
         sessions[id]!.meta.subagents.removeAll(where: \.done)
         sessions[id]!.meta.suggestion = nil
+        sessions[id]!.meta.result = nil
+        sessions[id]!.meta.failed = nil
         list()
         do {
             _ = try await conns[s.meta.agent]!.call("session/prompt", ["sessionId": s.native, "prompt": blocks])
         } catch {
             add(id, Item(kind: .error, text: error.localizedDescription))
+            sessions[id]?.meta.failed = true
+            sessions[id]?.meta.result = error.localizedDescription
         }
         sessions[id]?.meta.running = false
         sessions[id]?.meta.activity = nil
@@ -764,7 +770,16 @@ final class Host {
 
     /// A push to the phones.
     private func alert(_ title: String, _ body: String, _ id: String, _ agent: Agent = .claude) {
-        Task { Push.shared.send(title, await Host.brief(body), id, agent) }
+        Task {
+            let ended = sessions[id]?.meta.ended
+            let text = await Host.brief(body)
+            // Unless the next turn started meanwhile.
+            if let s = sessions[id], !s.meta.busy, s.meta.ended == ended, s.meta.failed != true {
+                sessions[id]!.meta.result = text
+                list()
+            }
+            Push.shared.send(title, text, id, agent)
+        }
     }
 
     /// A notification's text: a few words on what happened, by a small model when there's an OpenAI key,
@@ -895,7 +910,7 @@ final class Host {
         kinds[a.id] = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.kind) })
         sessions[id]?.meta.ask = a
         list()
-        alert(sessions[id]?.meta.title ?? "Bit", a.message.isEmpty ? "Needs your input" : a.message, id, agent)
+        Lives.shared.ask(metas, sessions[id]?.meta.title ?? "Bit", a.message.isEmpty ? "Needs your input" : a.message, id, agent)
     }
 
     private func answer(_ id: String, _ ask: String, _ accept: Bool, _ values: [String: [String]]) {
@@ -971,6 +986,7 @@ final class Host {
                 sent[id] = nil
                 emit(.removed(id: id))
             }
+            Lives.shared.show(metas)
             let d = dirs
             if d != sentDirs {
                 sentDirs = d
@@ -1463,25 +1479,39 @@ final class Push {
         UserDefaults.standard.set(devices, forKey: "devices")
     }
 
-    func send(_ title: String, _ body: String, _ session: String, _ agent: Agent = .claude) {
+    /// A notification on every phone, or on just one.
+    func send(_ title: String, _ body: String, _ session: String, _ agent: Agent = .claude, to only: String? = nil) {
         let payload: [String: Any] = ["aps": ["alert": ["title": title, "body": String(body.prefix(240))], "sound": "default", "thread-id": session, "mutable-content": 1], "session": session, "agent": agent.rawValue]
-        guard !devices.isEmpty, let (team, key, signer) = config(), let auth = token(team, key, signer),
-              let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        for (device, sandbox) in devices {
-            var req = URLRequest(url: URL(string: "https://api\(sandbox ? ".sandbox" : "").push.apple.com/3/device/\(device)")!)
-            req.httpMethod = "POST"
-            req.httpBody = data
-            req.setValue("bearer \(auth)", forHTTPHeaderField: "authorization")
-            req.setValue("com.mulholland.bit", forHTTPHeaderField: "apns-topic")
-            req.setValue("alert", forHTTPHeaderField: "apns-push-type")
+        for (device, sandbox) in devices where only == nil || device == only {
             Task {
-                guard let (body, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return }
-                if http.statusCode == 410 || String(decoding: body, as: UTF8.self).contains("BadDeviceToken") {
+                if await post(payload, device, sandbox, "alert") == .gone {
                     devices[device] = nil
                     save()
                 }
             }
         }
+    }
+
+    var phones: [String] { Array(devices.keys) }
+
+    enum Outcome { case sent, gone, failed }
+
+    /// One push to one token: a notification (`alert`) or a Live Activity (`liveactivity`).
+    func post(_ payload: [String: Any], _ to: String, _ sandbox: Bool, _ type: String) async -> Outcome {
+        guard let (team, key, signer) = config(), let auth = token(team, key, signer),
+              let data = try? JSONSerialization.data(withJSONObject: payload) else { return .failed }
+        var req = URLRequest(url: URL(string: "https://api\(sandbox ? ".sandbox" : "").push.apple.com/3/device/\(to)")!)
+        req.httpMethod = "POST"
+        req.httpBody = data
+        req.setValue("bearer \(auth)", forHTTPHeaderField: "authorization")
+        req.setValue("com.mulholland.bit" + (type == "alert" ? "" : ".push-type.\(type)"), forHTTPHeaderField: "apns-topic")
+        req.setValue(type, forHTTPHeaderField: "apns-push-type")
+        req.setValue("10", forHTTPHeaderField: "apns-priority")
+        guard let (body, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return .failed }
+        if http.statusCode == 200 { return .sent }
+        let text = String(decoding: body, as: UTF8.self)
+        Host.log(.claude, "push \(type): \(http.statusCode) \(text)")
+        return http.statusCode == 410 || text.contains("BadDeviceToken") ? .gone : .failed
     }
 
     private func config() -> (String, String, P256.Signing.PrivateKey)? {
@@ -1500,6 +1530,127 @@ final class Push {
         let t = "\(head).\(claims).\(b64(sig.rawRepresentation))"
         jwt = (t, Date())
         return t
+    }
+}
+
+/// Runs the phones' Live Activities by push while Bit isn't open there: starts one when an agent gets to work,
+/// updates it when a chat's state changes, and ends it once everything is done.
+@MainActor
+final class Lives {
+    static let shared = Lives()
+    private struct Phone: Codable, Equatable { var start: String?; var update: String?; var sandbox: Bool }
+    /// By the phone's notification token.
+    private var phones: [String: Phone] = UserDefaults.standard.data(forKey: "lives").flatMap { try? JSONDecoder().decode([String: Phone].self, from: $0) } ?? [:] {
+        didSet { if phones != oldValue { UserDefaults.standard.set(try? JSONEncoder().encode(phones), forKey: "lives") } }
+    }
+    private var state = Live.ContentState([])
+    /// What each phone was last sent.
+    private var sent: [String: Live.ContentState] = [:]
+    /// Phones that had an activity since agents got to work: one swiped away doesn't come back until the next time.
+    private var began: Set<String> = []
+    private var starting: Task<Void, Never>?
+    private var settling: Task<Void, Never>?
+    /// Pushes to a phone go one after another, so an older state never lands last.
+    private var line: [String: Task<Void, Never>] = [:]
+
+    func add(_ device: String, _ start: String?, _ update: String?, _ sandbox: Bool) {
+        let old = phones[device]
+        // A phone that just launched may not have its start token yet; the one it gave before still works.
+        phones[device] = Phone(start: start ?? old?.start, update: update, sandbox: sandbox)
+        if let update, update != old?.update {
+            began.insert(device)
+            sent[device] = nil
+        }
+        refresh()
+    }
+
+    func show(_ metas: [Meta]) {
+        state = Live.ContentState(metas)
+        refresh()
+    }
+
+    private func refresh() {
+        if state.busy {
+            settling?.cancel()
+            settling = nil
+            if starting == nil, phones.contains(where: { waits($0.key, $0.value) }) {
+                // A moment first: the app starts its own when it's open, and a quick answer needs none.
+                starting = Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    starting = nil
+                    guard state.busy else { return }
+                    for (device, p) in phones where waits(device, p) { begin(device, p) }
+                }
+            }
+        } else if settling == nil, !began.isEmpty || phones.values.contains(where: { $0.update != nil }) {
+            settling = Task {
+                try? await Task.sleep(for: .seconds(Live.settle))
+                guard !Task.isCancelled else { return }
+                settling = nil
+                finish()
+            }
+        }
+        guard !state.rows.isEmpty else { return }
+        for (device, p) in phones where p.update != nil && sent[device] != state { update(device) }
+    }
+
+    private func waits(_ device: String, _ p: Phone) -> Bool { p.update == nil && p.start != nil && !began.contains(device) }
+
+    private func begin(_ device: String, _ p: Phone) {
+        guard let start = p.start, let content = content() else { return }
+        began.insert(device)
+        let title = state.rows.first?.title ?? "Bit"
+        // iOS wants an alert with a start; without a sound it stays quiet.
+        push(device, start, p.sandbox, ["event": "start", "content-state": content, "attributes-type": "Live", "attributes": [String: Any](),
+                                        "input-push-token": 1, "alert": ["title": title, "body": "Working"]]) { [self] outcome in
+            if outcome == .gone, phones[device]?.start == start { phones[device]?.start = nil }
+        }
+    }
+
+    private func update(_ device: String, alert: [String: String]? = nil, failed: @escaping () -> Void = {}) {
+        guard let p = phones[device], let token = p.update, let content = content() else { return failed() }
+        sent[device] = state
+        var aps: [String: Any] = ["event": "update", "content-state": content]
+        if let alert { aps["alert"] = alert.merging(["sound": "default"]) { $1 } }
+        push(device, token, p.sandbox, aps) { [self] outcome in
+            if outcome == .gone, phones[device]?.update == token { phones[device]?.update = nil }
+            if outcome != .sent { failed() }
+        }
+    }
+
+    /// An agent asks something: where an activity runs it opens up with the question and its buttons, everywhere else
+    /// (or when that push fails) it's a notification.
+    func ask(_ metas: [Meta], _ title: String, _ body: String, _ id: String, _ agent: Agent) {
+        state = Live.ContentState(metas)
+        for device in Push.shared.phones {
+            let notify = { Push.shared.send(title, body, id, agent, to: device) }
+            // Only the question on top is on the activity in full.
+            guard phones[device]?.update != nil, state.rows.first?.id == id else { notify(); continue }
+            update(device, alert: ["title": title, "body": String(body.prefix(240))], failed: notify)
+        }
+    }
+
+    private func finish() {
+        began = []
+        for (device, p) in phones {
+            guard let token = p.update else { continue }
+            phones[device]?.update = nil
+            sent[device] = nil
+            let gone = Date().timeIntervalSince1970 + (state.rows.isEmpty ? -1 : Live.linger)
+            var aps: [String: Any] = ["event": "end", "dismissal-date": Int(gone)]
+            if !state.rows.isEmpty, let content = content() { aps["content-state"] = content }
+            push(device, token, p.sandbox, aps) { _ in }
+        }
+    }
+
+    private func content() -> Any? { (try? JSONEncoder().encode(state)).flatMap { try? JSONSerialization.jsonObject(with: $0) } }
+
+    private func push(_ device: String, _ token: String, _ sandbox: Bool, _ aps: [String: Any], _ done: @escaping (Push.Outcome) -> Void) {
+        let before = line[device]
+        line[device] = Task {
+            await before?.value
+            done(await Push.shared.post(["aps": aps.merging(["timestamp": Int(Date().timeIntervalSince1970)]) { $1 }], token, sandbox, "liveactivity"))
+        }
     }
 }
 

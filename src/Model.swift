@@ -95,6 +95,9 @@ struct Meta: Codable, Identifiable, Equatable {
     /// The reply the agent guesses you'll send next, shown as the composer's placeholder.
     var suggestion: String?
     var settings: [Setting]?
+    /// How the last turn ended, in a few words, and whether it broke off with an error.
+    var result: String?
+    var failed: Bool?
     var subagents: [Sub] {
         get { subs ?? [] }
         set { subs = newValue.isEmpty ? nil : newValue }
@@ -202,6 +205,8 @@ enum Message: Codable {
     /// A command finished: its exit code (nil when stopped), and the folder the shell is in after it.
     case ended(id: String, code: Int32?, dir: String)
     case device(token: String, sandbox: Bool)
+    /// Where to push a phone's Live Activity: the token that starts one, and the running one's own (nil without one).
+    case live(device: String, start: String?, update: String?, sandbox: Bool)
     case sessions(metas: [Meta], dirs: [String], mac: String)
     case meta(Meta)
     case removed(id: String)
@@ -234,10 +239,10 @@ enum Message: Codable {
 }
 
 extension Message {
-    /// Carries bytes, so it travels in a frame of its own.
+    /// Carries bytes, so it travels in a frame of its own. So does `live`: a Mac that doesn't know it yet drops only that.
     var heavy: Bool {
         switch self {
-        case .blob, .upload, .piece, .page, .session, .sessions: true
+        case .blob, .upload, .piece, .page, .session, .sessions, .live: true
         default: false
         }
     }

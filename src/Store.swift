@@ -68,14 +68,22 @@ final class Store {
         let name = key.map { $0.isLetter || $0.isNumber || $0 == "-" ? String($0) : "_" }.joined()
         return URL.applicationSupportDirectory.appending(path: "Bit/drafts/\(name).plist")
     }
-    var token: String? { didSet { if let token { send(.device(token: token, sandbox: Store.sandbox)) } } }
+    var token: String? {
+        didSet {
+            guard let token else { return }
+            send(.device(token: token, sandbox: Store.sandbox))
+            #if os(iOS)
+            Island.shared.report()
+            #endif
+        }
+    }
 
-
-    #if DEBUG
-    static let sandbox = true
-    #else
-    static let sandbox = false
-    #endif
+    /// Which of Apple's push servers this copy's tokens belong to: the sandbox when it's signed for development, as
+    /// `install.sh --iphone` does, whatever the configuration. A copy from the App Store or TestFlight has no profile like that.
+    static let sandbox: Bool = {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"), let data = try? Data(contentsOf: url) else { return false }
+        return String(decoding: data, as: UTF8.self).range(of: "<key>aps-environment</key>\\s*<string>development</string>", options: .regularExpression) != nil
+    }()
 
     /// A session has something new when it changed after you last looked and isn't still working.
     func unread(_ m: Meta) -> Bool { !m.running && m.updated > (m.read ?? .distantFuture).addingTimeInterval(1) }
@@ -85,6 +93,8 @@ final class Store {
         didSet { UserDefaults.standard.set(mac, forKey: "mac") }
     }
     var online = false
+    /// The Mac has sent its chats since this connection came up, so the list isn't just the cached one.
+    @ObservationIgnored private(set) var fresh = false
     var paired = false
     private var socket: Socket?
 
@@ -159,6 +169,14 @@ final class Store {
     private var waiting: [Message] = []
 
     func send(_ m: Message) {
+        #if os(iOS)
+        // The demo has no Mac: an answer just lets that chat go on.
+        if Store.demo, case .answer(let id, _, _, _) = m, let i = metas.firstIndex(where: { $0.id == id }) {
+            metas[i].ask = nil
+            metas[i].running = true
+            return Island.shared.sync()
+        }
+        #endif
         if online { return socket?.send(m) ?? () }
         waiting.append(m)
     }
@@ -180,6 +198,18 @@ final class Store {
 
     func wake() { socket?.connect() }
 
+    #if os(iOS)
+    /// Connects from the background, where the old connection may have died unnoticed; false when the Mac can't be reached.
+    func reach() async -> Bool {
+        if Store.demo || (online && UIApplication.shared.applicationState == .active) { return true }
+        online = false
+        fresh = false
+        socket?.connect()
+        for _ in 0..<80 where !online { try? await Task.sleep(for: .milliseconds(100)) }
+        return online
+    }
+    #endif
+
     private func connect(_ key: SymmetricKey) {
         paired = true
         #if os(macOS)
@@ -191,11 +221,15 @@ final class Store {
         s.onMessage = { [weak self] in self?.receive($0.message) }
         s.onMac = { [weak self] on in
             self?.online = on
+            if !on { self?.fresh = false }
             if on {
                 self?.socket?.send(.hello)
                 for m in self?.waiting ?? [] { self?.socket?.send(m) }
                 self?.waiting = []
                 if let t = self?.token { self?.socket?.send(.device(token: t, sandbox: Store.sandbox)) }
+                #if os(iOS)
+                Island.shared.report()
+                #endif
                 // Chats on screen catch up on whatever happened while the line was down.
                 if let self, let id = self.showing { self.socket?.send(.open(id: id, epoch: self.marks[id]?.epoch, rev: self.marks[id]?.rev ?? 0)) }
             }
@@ -297,11 +331,20 @@ final class Store {
     }
 
     private func receive(_ m: Message) {
+        #if os(iOS)
+        defer {
+            switch m {
+            case .sessions, .meta, .removed: Island.shared.sync()
+            default: break
+            }
+        }
+        #endif
         switch m {
         case .sessions(let metas, let dirs, let mac):
             self.metas = metas
             self.dirs = dirs
             self.mac = mac
+            fresh = true
             for id in items.keys where !metas.contains(where: { $0.id == id }) { items[id] = nil }
             save()
             tidy()
@@ -420,6 +463,7 @@ extension Store {
     fileprivate func fill() {
         online = true
         paired = true
+        fresh = true
         let home = "/Users/you/Code/"
         dirs = ["atlas", "pulse", "ledger"].map { home + $0 }
         let ago = { (m: Double) in Date().addingTimeInterval(-m * 60) }
@@ -452,6 +496,12 @@ extension Store {
         page.settings = [Setting(id: "model", name: "Model", kind: "model", value: "gpt", choices: [.init(value: "gpt", name: "GPT-6")]),
                          Setting(id: "effort", name: "Effort", kind: "thought_level", value: "medium", choices: [.init(value: "medium", name: "Medium")])]
         page.context = 12
+        // `-working`: nobody asks anything and one just finished, for the Live Activity's other face.
+        if ProcessInfo.processInfo.arguments.contains("-working") {
+            ask.ask = nil
+            tests.ended = ago(0)
+            tests.result = "Checkout test passes 200 runs in a row"
+        }
         metas = [main, tests, ask, dark, page, rate, invoices]
         // `-long`: a 600-message chat, to measure scrolling and typing in a long session.
         if ProcessInfo.processInfo.arguments.contains("-long") {

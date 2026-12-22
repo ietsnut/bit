@@ -63,9 +63,14 @@ struct BitApp: App {
                     if phase == .active {
                         Store.shared.wake()
                         Store.shared.tidy()
+                        #if os(iOS)
+                        Island.shared.sync()
+                        #endif
                     }
                 }
-                .onOpenURL { Store.shared.pair($0.absoluteString) }
+                .onOpenURL { url in
+                    if let id = Live.chat(url) { Store.shared.target = id } else { Store.shared.pair(url.absoluteString) }
+                }
     }
 }
 
@@ -74,9 +79,10 @@ struct BitApp: App {
 final class Phone: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
-            if ok { DispatchQueue.main.async { app.registerForRemoteNotifications() } }
-        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        // Without permission too: the Live Activity needs the token, and has its own switch in Settings.
+        app.registerForRemoteNotifications()
+        Island.shared.watch()
         return true
     }
 
