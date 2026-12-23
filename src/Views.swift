@@ -647,7 +647,7 @@ struct Sessions: View {
     /// Scrolled to the bottom, or about there: it stays there as sessions come and move.
     @State private var low = true
     /// A little above the bottom edge, so the list goes all the way down, its margin included.
-    private static let end = UnitPoint(x: 0.5, y: 0.9)
+    private static let end = UnitPoint(x: 0.5, y: 0.8)
     /// Sent down once; coming back from a chat keeps your place.
     @State private var settled = false
     private var store: Store { .shared }
@@ -695,7 +695,8 @@ struct Sessions: View {
         .listSectionSpacing(.compact)
         .environment(\.defaultMinListRowHeight, 44)
         .environment(\.defaultMinListHeaderHeight, 0)
-        .contentMargins(.bottom, Space.l, for: .scrollContent)
+        // An empty row between the newest session and the buttons.
+        .contentMargins(.bottom, Space.l + 54, for: .scrollContent)
         .refreshable { store.send(.hello) }
     }
 
