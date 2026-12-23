@@ -300,7 +300,7 @@ struct NewSheet: View {
                     Button { agent = a } label: {
                         HStack(spacing: Space.s) {
                             Badge(agent: a, height: 16)
-                            Text(a.name).font(.system(size: 13, weight: .medium))
+                            Text(a.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         }
                         .foregroundStyle(agent == a ? Color.ink : Color.muted)
                         .frame(maxWidth: .infinity)
@@ -326,19 +326,19 @@ struct NewSheet: View {
             }
         }
         .padding(Space.m)
-        .frame(width: 380, height: 480)
+        .frame(width: 480, height: 480)
         .background(Color.surface)
         .onExitCommand { dismiss() }
         #else
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: Space.m) {
+                    HStack(spacing: Space.s) {
                         ForEach(Agent.allCases) { a in
                             Button { agent = a } label: {
                                 VStack(spacing: Space.s) {
                                     Badge(agent: a, height: 34)
-                                    Text(a.name).font(.subheadline.weight(.medium)).foregroundStyle(agent == a ? Color.ink : Color.faint)
+                                    Text(a.name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(agent == a ? Color.ink : Color.faint)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, Space.m)
@@ -417,7 +417,7 @@ struct UsageSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.margin) {
-                    ForEach(Agent.allCases) { a in
+                    ForEach(Agent.metered) { a in
                         let meters = store.usage.filter { $0.agent == a }
                         VStack(alignment: .leading, spacing: Space.m) {
                             HStack(spacing: Space.m) {
@@ -459,7 +459,7 @@ struct UsagePopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            ForEach(Agent.allCases) { a in
+            ForEach(Agent.metered) { a in
                 let meters = store.usage.filter { $0.agent == a }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
@@ -1214,7 +1214,9 @@ struct Models: View {
         .menuStyle(.button)
         .buttonStyle(.plain).hand()
         .menuIndicator(.hidden)
-        .fixedSize()
+        // As wide as its text, and cut off rather than pushing the composer off the screen.
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(-1)
         .help("Model")
     }
 

@@ -48,7 +48,7 @@ struct UsageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: family == .systemLarge ? 14 : 8) {
-            ForEach(Agent.allCases) { a in
+            ForEach(Agent.metered) { a in
                 let meters = entry.usage.filter { $0.agent == a && $0.percent != nil }
                 HStack(alignment: .center, spacing: 10) {
                     Image(a.rawValue).resizable().scaledToFit().frame(width: family == .systemLarge ? 34 : 26)

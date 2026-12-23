@@ -10,6 +10,8 @@ brew install xcodegen node
 
 Install and sign in to the agents you want: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`) and/or Antigravity (`agy`). Bit installs the ACP adapters itself on first use.
 
+Bit installs [Pi](https://pi.dev) too; it only needs a model. Put your provider in `~/.pi/agent/models.json` (unless Pi knows it already), its key in `~/.pi/agent/auth.json`, and in `~/.pi/agent/settings.json` the `defaultProvider` and `defaultModel`, plus `"quietStartup": true` to keep Pi's startup text out of your chats. For [abliteration.ai](https://docs.abliteration.ai/integrations/pi.md), for example, that is `abliteration` and `arlen-1`.
+
 ## 2. Make it yours
 
 Replace the `com.mulholland` IDs with your own:

@@ -8,7 +8,7 @@ final class Notify: UNNotificationServiceExtension {
         let content = request.content
         let agent = content.userInfo["agent"] as? String ?? "claude"
         let session = content.userInfo["session"] as? String ?? content.threadIdentifier
-        let name = ["codex": "Codex", "antigravity": "Antigravity"][agent] ?? "Claude"
+        let name = ["codex": "Codex", "antigravity": "Antigravity", "pi": "Pi"][agent] ?? "Claude"
         let image = UIImage(named: agent).flatMap { square($0).pngData() }.map(INImage.init(imageData:))
         let sender = INPerson(personHandle: INPersonHandle(value: agent, type: .unknown), nameComponents: nil, displayName: name, image: image, contactIdentifier: nil, customIdentifier: agent)
         let intent = INSendMessageIntent(recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body,

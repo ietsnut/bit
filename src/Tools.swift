@@ -19,7 +19,7 @@ enum Tools {
     }
 
     private static let about = """
-    Bit is the app you run in: the user's chats with Claude, Codex and Antigravity agents on this Mac. These tools let you see and run the other chats. \
+    Bit is the app you run in: the user's chats with Claude, Codex, Antigravity and Pi agents on this Mac. These tools let you see and run the other chats. \
     Use them when the user asks about other chats or agents, or wants work handed to or split over them. \
     A chat you start or message works on its own, and its final reply arrives in your chat as a new message once it's done: \
     end your turn rather than polling, or call wait when you need the reply within this turn. \
@@ -42,7 +42,7 @@ enum Tools {
         Desktop.tool("read", "Read a chat: its state, the question it waits on if any, and its latest messages and tool calls.",
                      ["chat": chat, "last": ["type": "integer", "description": "How many entries, from the end. Default 20."]], ["chat"]),
         Desktop.tool("send", "Send a message to a chat. If it's working, the message waits for its turn to end, unless now is set. /clear and the agent's other slash commands work too.",
-                     ["chat": chat, "text": string, "now": ["type": "boolean", "description": "Put it into the running turn (Claude and Codex)."], "reply": reply], ["chat", "text"]),
+                     ["chat": chat, "text": string, "now": ["type": "boolean", "description": "Put it into the running turn (not Antigravity)."], "reply": reply], ["chat", "text"]),
         Desktop.tool("start", "Start a new chat with an agent.",
                      ["text": text("The first message: the whole task."), "agent": ["type": "string", "enum": Agent.allCases.map(\.rawValue), "description": "Default: the same as you."],
                       "folder": text("A path, or the name of a folder on the Desktop. Default: yours."), "title": string, "reply": reply].merging(picks) { a, _ in a }, ["text"]),

@@ -132,7 +132,7 @@ final class Connectors {
         // Bit's own server, for the session named in the path (see Tools.swift).
         if let session = Tools.session(path) {
             guard r.method == "POST" else { return (r.method == "DELETE" ? 200 : 405, [:], nil) }
-            guard let out = await Tools.answer(session, r.body) else { return (202, [:], nil) }
+            guard let out = await Tools.answer(Host.shared?.chat(session) ?? session, r.body) else { return (202, [:], nil) }
             return (200, ["Content-Type": "application/json"], out)
         }
         let name = String(path.dropFirst()).removingPercentEncoding ?? ""

@@ -4,15 +4,18 @@ import ImageIO
 import Security
 
 enum Agent: String, Codable, CaseIterable, Identifiable {
-    case claude, codex, antigravity
+    case claude, codex, antigravity, pi
     var id: String { rawValue }
     var name: String {
         switch self {
         case .claude: "Claude"
         case .codex: "Codex"
         case .antigravity: "Antigravity"
+        case .pi: "Pi"
         }
     }
+    /// The agents on a plan with limits to show. Pi pays its model provider per token.
+    static let metered = allCases.filter { $0 != .pi }
 }
 
 struct Item: Codable, Identifiable, Equatable {

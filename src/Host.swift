@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import SystemConfiguration
 
-/// Drives Claude Code and Codex over ACP on this Mac and serves phones through the relay.
+/// Drives Claude Code, Codex, Antigravity and Pi over ACP on this Mac and serves phones through the relay.
 /// Sessions live in the agents' own stores, so they're the same ones the CLIs and apps see.
 @MainActor
 final class Host {
@@ -124,7 +124,7 @@ final class Host {
             snapshot()
             Task {
                 await refresh()
-                for a in Agent.allCases where a != .antigravity { if let q = try? await conns[a]!.call("quota/status", [:]) { quota(a, q) } }
+                for a in [Agent.claude, .codex] { if let q = try? await conns[a]!.call("quota/status", [:]) { quota(a, q) } }
                 await gravity()
                 emit(.usage(meters: usage))
             }
@@ -283,6 +283,9 @@ final class Host {
         ["type": "http", "name": "bit", "url": Tools.url(id), "headers": [Any]()],
     ] + Connectors.shared.servers(for: agent) }
 
+    /// The chat an MCP address names: by Bit's id, or by the agent's own (`pi:<session>`), as Pi's sessions do.
+    func chat(_ name: String) -> String { sessions[name] == nil ? index[name] ?? name : name }
+
     /// Whether a session's turn is still going; nil once the session is gone.
     func busy(_ id: String) -> Bool? { sessions[id]?.meta.busy }
 
@@ -363,7 +366,10 @@ final class Host {
         let found = await withTaskGroup(of: (Agent, [String: Any]?).self) { group in
             for agent in Agent.allCases {
                 let conn = conns[agent]!
-                group.addTask { @MainActor in (agent, try? await conn.call("session/list", [:])) }
+                group.addTask { @MainActor in
+                    // Without a folder, Pi's adapter lists only the last session's; an empty one means all of them.
+                    (agent, try? await conn.call("session/list", agent == .pi ? ["cwd": ""] : [:]))
+                }
             }
             var out: [Agent: [String: Any]] = [:]
             for await (a, r) in group { out[a] = r }
@@ -543,7 +549,7 @@ final class Host {
         return (blocks, shown)
     }
 
-    /// Steering: the queued messages go into the running turn now, where the agent supports it (Claude and Codex).
+    /// Steering: the queued messages go into the running turn now, where the agent supports it (all but Antigravity).
     func steer(_ id: String) async {
         guard let s = sessions[id], s.meta.running, !s.queue.isEmpty, s.meta.agent != .antigravity, !s.native.isEmpty else { return }
         let queued = s.queue
@@ -625,7 +631,7 @@ final class Host {
         let (content, shown) = Host.content(text, files)
         var blocks = content
         let conn = conns[s.meta.agent]!
-        if !conn.systemPrompt, let rules = Host.instructions, !conn.told.contains(s.native) {
+        if !conn.systemPrompt, s.meta.agent != .pi, let rules = Host.instructions, !conn.told.contains(s.native) {
             conn.told.insert(s.native)
             blocks.insert(["type": "text", "text": "<instructions from Bit>\n\(rules)\n</instructions from Bit>"], at: 0)
         }
@@ -696,10 +702,19 @@ final class Host {
         let out = list.compactMap { o -> Setting? in
             guard let id = o["id"] as? String, let kind = o["category"] as? String, ["model", "thought_level", "speed"].contains(kind),
                   let value = o["currentValue"] as? String, let options = o["options"] as? [[String: Any]] else { return nil }
-            let choices = options.compactMap { c in (c["value"] as? String).map { Setting.Choice(value: $0, name: c["name"] as? String ?? $0, about: c["description"] as? String) } }
+            let choices = options.compactMap { c in (c["value"] as? String).map { Setting.Choice(value: $0, name: short(c["name"] as? String ?? $0, $0), about: c["description"] as? String) } }
             return Setting(id: id, name: o["name"] as? String ?? id, kind: kind, value: value, choices: choices)
         }
         return out.isEmpty ? nil : out
+    }
+
+    /// Pi's names without what the picker already says: "abliteration/Arlen 1" is "Arlen 1", "Thinking: medium" is "Medium".
+    private static func short(_ name: String, _ value: String) -> String {
+        if name == "Thinking: \(value)" { return value.prefix(1).uppercased() + value.dropFirst() }
+        guard let slash = value.firstIndex(of: "/") else { return name }
+        let provider = value[..<slash]
+        if name.hasPrefix(provider + "/") { return String(name.dropFirst(provider.count + 1)) }
+        return name.hasSuffix(" (\(provider))") ? String(name.dropLast(provider.count + 3)) : name
     }
 
     private func choose(_ agent: Agent, _ setting: String, _ value: String) {
@@ -1278,6 +1293,7 @@ final class Conn {
         if systemPrompt, let text = Host.instructions {
             params["systemPrompt"] = ["mode": "append", "content": [["type": "text", "text": text]]]
         }
+        if agent == .pi { try Adapters.pi() }
         return try await raw(method, params) as? [String: Any] ?? [:]
     }
 
@@ -1414,7 +1430,7 @@ final class Conn {
     }
 }
 
-/// Installs the ACP adapters for Claude Code and Codex into Application Support on first use, and keeps them
+/// Installs the ACP adapters for Claude Code, Codex and Pi, and Pi itself, into Application Support on first use, and keeps them
 /// current: new models (like a new Opus) appear only once the adapter knows them.
 @MainActor
 enum Adapters {
@@ -1434,14 +1450,14 @@ enum Adapters {
         return env
     }
 
-    /// Claude Code and Codex go through npm adapters; Antigravity's own CLI speaks ACP.
+    /// Claude Code, Codex and Pi go through npm adapters; Antigravity's own CLI speaks ACP.
     static func command(_ agent: Agent) async throws -> [String] {
         if agent == .antigravity {
             guard await run(["which", "agy"]) != nil else { throw Conn.Failure("Antigravity's CLI (agy) isn't installed") }
             // Its true bypass: no permission prompts at all, like the other two.
             return ["agy", "acp", "--dangerously-skip-permissions"]
         }
-        let bin = folder.appending(path: "node_modules/.bin/" + (agent == .claude ? "claude-agent-acp" : "codex-acp")).path
+        let bin = folder.appending(path: "node_modules/.bin/" + (agent == .claude ? "claude-agent-acp" : agent == .pi ? "pi-acp" : "codex-acp")).path
         let chrome = folder.appending(path: "node_modules/.bin/chrome-devtools-mcp").path
         let fm = FileManager.default
         if !fm.fileExists(atPath: bin) || !fm.fileExists(atPath: chrome) {
@@ -1456,7 +1472,49 @@ enum Adapters {
             try? await install!.value
             install = nil
         }
+        if agent == .pi {
+            try pi()
+            return ["/usr/bin/env", "PI_SKIP_VERSION_CHECK=1", "PI_ACP_PI_COMMAND=" + folder.appending(path: "pi/pi").path, bin]
+        }
         return [bin]
+    }
+
+    /// Pi's adapter doesn't pass a session's MCP servers on to Pi, so Bit starts Pi through a script that loads an
+    /// extension which adds them, and Bit's instructions to its system prompt. The adapter doesn't tell Pi which chat it is either: the addresses name Pi's own
+    /// session instead, which `Host.chat` turns into the chat. Written before every session, so it has the servers of now.
+    static func pi() throws {
+        let dir = folder.appending(path: "pi"), fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let servers = Host.mcp("SESSION", .pi).map { s in s.filter { ["name", "url", "command"].contains($0.key) } }
+        let files: [(String, Data, Int)] = [
+            ("servers.json", try JSONSerialization.data(withJSONObject: servers, options: .sortedKeys), 0o600),
+            ("instructions.md", Data((Host.instructions ?? "").utf8), 0o600),
+            ("bit.mjs", Data("""
+                import { readFileSync } from "node:fs";
+                export default function (pi) {
+                  pi.on("session_start", (_event, ctx) => {
+                    const chat = encodeURIComponent("pi:" + ctx.sessionManager.getSessionId());
+                    for (const { name, url, command } of JSON.parse(readFileSync(process.env.BIT_SERVERS, "utf8"))) {
+                      const exposure = name === "bit" || name === "desktop" ? "direct" : "codemode";
+                      pi.registerMcpServer(name, url ? { url: url.replace(/\\/SESSION$/, "/" + chat), exposure } : { command, args: [], exposure });
+                    }
+                  });
+                }
+
+                """.utf8), 0o600),
+            ("pi", Data("""
+                #!/bin/sh
+                here=$(dirname "$0")
+                [ -s "$here/instructions.md" ] && set -- --append-system-prompt "$here/instructions.md" "$@"
+                BIT_SERVERS="$here/servers.json" exec "$here/../node_modules/.bin/pi" --extension "$here/bit.mjs" "$@"
+
+                """.utf8), 0o700),
+        ]
+        for (name, data, mode) in files {
+            let url = dir.appending(path: name)
+            if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        }
     }
 
     /// Runs a command in a login shell and returns what it printed, or nil when it failed.
@@ -1478,7 +1536,7 @@ enum Adapters {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let p = Process()
         p.executableURL = URL(filePath: "/bin/zsh")
-        p.arguments = ["-lc", #"exec npm install --silent --prefix "$0" @agentclientprotocol/claude-agent-acp@latest @agentclientprotocol/codex-acp@latest chrome-devtools-mcp@latest"#, folder.path]
+        p.arguments = ["-lc", #"exec npm install --silent --prefix "$0" @agentclientprotocol/claude-agent-acp@latest @agentclientprotocol/codex-acp@latest pi-acp@latest @earendil-works/pi-coding-agent@latest chrome-devtools-mcp@latest"#, folder.path]
         p.environment = env
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice

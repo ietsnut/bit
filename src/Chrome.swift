@@ -73,7 +73,7 @@ final class Chrome {
                     }.first ?? 0
                     let body = buf[end.upperBound...]
                     if body.count >= length {
-                        await self.answer(c, method, session, Data(body.prefix(length)))
+                        await self.answer(c, method, session.map { Host.shared?.chat($0) ?? $0 }, Data(body.prefix(length)))
                         return
                     }
                 }
