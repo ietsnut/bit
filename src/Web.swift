@@ -56,13 +56,14 @@ enum Fetcher {
         if !body.isEmpty { r.httpBody = body }
         Task { @MainActor in
             do {
-                let (data, response) = try await session.data(for: r)
+                let (whole, response) = try await session.data(for: r)
                 let h = response as? HTTPURLResponse
                 var out: [String: String] = [:]
                 for (k, v) in h?.allHeaderFields ?? [:] {
                     if let k = k as? String, let v = v as? String, !dropped.contains(k.lowercased()) { out[k] = v }
                 }
-                let status = h?.statusCode ?? 200
+                var status = h?.statusCode ?? 200, data = whole
+                if method != "HEAD" { (status, out, data) = Ranged.answer(status, out, whole, r.value(forHTTPHeaderField: "Range")) }
                 var offset = 0
                 repeat {
                     let end = min(offset + Desk.piece, data.count)
@@ -76,6 +77,34 @@ enum Fetcher {
                 emit(.page(id: id, status: -1, headers: ["reason": reason], data: Data(), last: true))
             }
         }
+    }
+}
+
+/// Answers a request for part of a file, for sites whose server always sends it whole. WebKit plays audio and video
+/// only when it can ask for parts, and Python's little web server, for one, can't give them.
+enum Ranged {
+    static func answer(_ status: Int, _ headers: [String: String], _ data: Data, _ range: String?) -> (Int, [String: String], Data) {
+        var h = headers.filter { $0.key.lowercased() != "content-length" }
+        guard status == 200, let range, let (from, to) = bounds(range, data.count) else {
+            h["Content-Length"] = String(data.count)
+            return (status, h, data)
+        }
+        let part = data.subdata(in: from..<to + 1)
+        h["Content-Length"] = String(part.count)
+        h["Content-Range"] = "bytes \(from)-\(to)/\(data.count)"
+        h["Accept-Ranges"] = "bytes"
+        return (206, h, part)
+    }
+
+    /// The first and last byte of a single range (`0-1`, `500-` or `-500`), or nil when it can't be met.
+    static func bounds(_ range: String, _ count: Int) -> (Int, Int)? {
+        guard count > 0, range.lowercased().hasPrefix("bytes="), !range.contains(",") else { return nil }
+        let p = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard p.count == 2 else { return nil }
+        if p[0].isEmpty { return Int(p[1]).flatMap { $0 > 0 ? (max(0, count - $0), count - 1) : nil } }
+        guard let from = Int(p[0]), from >= 0, from < count else { return nil }
+        let to = p[1].isEmpty ? count - 1 : min(Int(p[1]) ?? -1, count - 1)
+        return to >= from ? (from, to) : nil
     }
 }
 #endif
