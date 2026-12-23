@@ -125,6 +125,20 @@ final class Store {
         return File(name: "\(hue).png", mime: "image/png", data: data as Data)
     }
 
+    /// A short made-up tune for the demo's audio player: 16-bit mono WAV.
+    static func tune(_ name: String, _ seconds: Int) -> File {
+        let rate = 22050, count = seconds * rate, notes = [262.0, 330, 392, 523, 440, 392, 330, 294]
+        var data = Data()
+        func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        data += Data("RIFF".utf8); put(UInt32(36 + count * 2)); data += Data("WAVEfmt ".utf8); put(UInt32(16)); put(UInt16(1)); put(UInt16(1))
+        put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16)); data += Data("data".utf8); put(UInt32(count * 2))
+        for i in 0..<count {
+            let t = Double(i) / Double(rate), beat = t * 2.7, into = beat - beat.rounded(.down)
+            put(Int16(sin(2 * .pi * notes[Int(beat) % notes.count] * t) * exp(-3 * into) * (0.35 + 0.3 * sin(t * 0.9)) * 20000))
+        }
+        return Blobs.stash([File(name: name, mime: "audio/wav", data: data)])![0]
+    }
+
     /// `-demo`: made-up sessions for screenshots, no connection, nothing saved.
     static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
 
@@ -411,9 +425,12 @@ final class Store {
             keep(id)
         case .blob(let ref, let data):
             Pictures.shared.arrived(ref, data)
+            Player.shared.arrived(ref)
         #if os(iOS)
         case .listing(let path, let entries):
             listings[path] = .some(entries)
+        case .piece(let id, let offset, let total, let data) where id.hasPrefix("blob:"):
+            Player.shared.piece(String(id.dropFirst(5)), offset, total, data)
         case .piece(let id, let offset, let total, let data):
             arrived(id, offset, total, data)
         case .failed(let id, let reason):
@@ -572,6 +589,27 @@ extension Store {
                 Item(kind: .text, text: "", files: [Store.swatch(3, 1600, 600)]),
                 Item(kind: .text, text: "Three views of the header, from wide to narrow."),
             ]
+        }
+        // `-audio`: a file you attached and two an agent made.
+        if ProcessInfo.processInfo.arguments.contains("-audio") {
+            items["demo:sync"]! += [
+                Item(kind: .user, text: "Make a shorter version of this, and a calmer one.", files: [Store.tune("Voice memo.wav", 34)]),
+                Item(kind: .text, text: "Both are ready. The short one keeps the opening; the calm one is slower and quieter.", files: [Store.tune("intro-short.wav", 8), Store.tune("intro-calm-and-slow-final-mix.wav", 75)]),
+            ]
+        }
+        // `-table`: a table wider than an iPhone at the end of the first chat, with cells that wrap.
+        if ProcessInfo.processInfo.arguments.contains("-table") {
+            items["demo:sync"]!.append(Item(kind: .text, text: """
+            Agreed: one pipeline, two jobs, and Cloud Run is close enough in price to be worth it.
+
+            | RTX PRO 6000 (96 GB) | Per hour | Billing |
+            |---|---|---|
+            | Cloud Run, with its minimum 20 CPU and 80 GiB | ~$3.19 | only while a job runs |
+            | RunPod secure pod | ~$2.69 | until you stop it, also when nothing is rendering |
+            | RunPod community pod | ~$1.69 | until you stop it |
+
+            These are third-party figures, so I'd check them against the official pricing pages.
+            """))
         }
         usage = [Usage(id: "c5", agent: .claude, label: "5-hour limit", percent: 38), Usage(id: "cw", agent: .claude, label: "Weekly limit", percent: 61),
                  Usage(id: "xw", agent: .codex, label: "Weekly limit", percent: 27),

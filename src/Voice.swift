@@ -22,6 +22,8 @@ final class Voice {
             return failed("Allow the microphone for Bit in Settings.")
         }
         on = true
+        // What's playing would end up in the dictation.
+        Player.shared.pause()
         do {
             var locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
             if locale == nil { locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) }

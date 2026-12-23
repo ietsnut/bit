@@ -23,7 +23,8 @@ enum Tools {
     Use them when the user asks about other chats or agents, or wants work handed to or split over them. \
     A chat you start or message works on its own, and its final reply arrives in your chat as a new message once it's done: \
     end your turn rather than polling, or call wait when you need the reply within this turn. \
-    A chat you start knows nothing of yours, so give it everything it needs. The user sees every chat.
+    A chat you start knows nothing of yours, so give it everything it needs. The user sees every chat. \
+    To let the user hear an audio file, write its absolute path in your reply: Bit shows a player for it.
     """
 
     private static let string: [String: Any] = ["type": "string"], flag: [String: Any] = ["type": "boolean"]

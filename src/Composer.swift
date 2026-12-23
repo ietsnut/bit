@@ -519,7 +519,7 @@ struct FileChip: View {
     let file: File
 
     var body: some View {
-        Label(file.name, systemImage: "doc")
+        Label(file.name, systemImage: file.audio ? "waveform" : "doc")
             .font(Fonts.small)
             .foregroundStyle(Color.ink)
             .lineLimit(1)

@@ -527,31 +527,46 @@ struct Meter: View {
 /// A session's running subagents; finished ones never show.
 @MainActor func runningSubs(_ meta: Meta?) -> [Sub] { (meta?.subagents ?? []).filter { !$0.done } }
 
-/// The pill above the composer: how many subagents are running. It opens the list, a sheet on iPhone and a popover on the Mac.
+/// The pill above the composer: how many subagents are running. On iPhone it grows into a card with the list,
+/// as wide as the composer; on the Mac it opens a popover.
 struct SubsPill: View {
     let list: [Sub]
     @Binding var open: Bool
 
+    #if os(iOS)
     var body: some View {
-        Button { open.toggle() } label: {
-            HStack(spacing: Space.s) {
-                Lava(size: compact ? 16 : 14, grid: true)
-                Text("\(list.count) \(list.count == 1 ? "subagent" : "subagents") running")
-                    .font(.system(size: compact ? 15 : 13, weight: .medium)).monospacedDigit()
-                    .contentTransition(.numericText())
-                Image(systemName: "chevron.right")
-                    .font(.system(size: compact ? 12 : 10, weight: .semibold)).foregroundStyle(Color.faint)
-                    .padding(.leading, 2)
+        VStack(spacing: 0) {
+            Button { withAnimation(Self.grow) { open.toggle() } } label: { label }
+                .buttonStyle(.tap)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.xs) { ForEach(list) { SubLine(sub: $0) } }
+                        .padding(.horizontal, Space.l)
+                        .padding(.bottom, Space.m)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 280)
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.opacity)
             }
-            .foregroundStyle(list.contains { $0.waiting == true } ? Color.brand : Color.ink)
-            .padding(.horizontal, compact ? 16 : 14)
-            .frame(height: compact ? 44 : 34)
-            .contentShape(.capsule)
         }
+        .font(Fonts.body)
+        .clipShape(shape)
+        // One shape throughout: at the pill's height these corners make a capsule, and open they match the composer's.
+        .glassEffect(.regular.tint(open ? Color.raised.opacity(0.6) : nil).interactive(!open), in: shape)
+        .animation(.snappy, value: list)
+        .column(Space.s)
+    }
+
+    private static let grow = Animation.spring(duration: 0.4, bounce: 0.18)
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.large, style: .continuous) }
+    #else
+    var body: some View {
+        Button { open.toggle() } label: { label }
         .buttonStyle(.tap)
         .glassEffect(.regular.interactive(), in: .capsule)
         .animation(.snappy, value: list.count)
-        #if os(macOS)
         .popover(isPresented: $open, arrowEdge: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -564,34 +579,27 @@ struct SubsPill: View {
             .fixedSize(horizontal: false, vertical: true)
             .animation(.snappy, value: list)
         }
-        #endif
     }
-}
+    #endif
 
-#if os(iOS)
-/// A session's running subagents, like the session list.
-struct SubsSheet: View {
-    let id: String
-    @Environment(\.dismiss) private var dismiss
-    private var store: Store { .shared }
-    private var list: [Sub] { runningSubs(store.metas.first { $0.id == id }) }
-
-    var body: some View {
-        NavigationStack {
-            List { Section { ForEach(list) { SubLine(sub: $0) } } }
-                .listStyle(.insetGrouped)
-                .listSectionSpacing(.compact)
-                .animation(.snappy, value: list)
-                .navigationTitle("Subagents")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    private var label: some View {
+        HStack(spacing: Space.s) {
+            Lava(size: compact ? 16 : 14, grid: true)
+            Text("\(list.count) \(list.count == 1 ? "subagent" : "subagents") running")
+                .font(.system(size: compact ? 15 : 13, weight: .medium)).monospacedDigit()
+                .contentTransition(.numericText())
+            if compact, open { Spacer(minLength: 0) }
+            Image(systemName: compact ? "chevron.up" : "chevron.right")
+                .font(.system(size: compact ? 12 : 10, weight: .semibold)).foregroundStyle(Color.faint)
+                .rotationEffect(.degrees(compact && open ? 180 : 0))
+                .padding(.leading, 2)
         }
-        .presentationDetents([.medium, .large])
-        .presentationBackground(Color.surface)
-        .onChange(of: list.isEmpty) { if list.isEmpty { dismiss() } }
+        .foregroundStyle(list.contains { $0.waiting == true } ? Color.brand : Color.ink)
+        .padding(.horizontal, compact ? 16 : 14)
+        .frame(height: compact ? 44 : 34)
+        .contentShape(.capsule)
     }
 }
-#endif
 
 /// One subagent: a turning mark while it works, what it's on, and how long it's been at it.
 struct SubLine: View {
@@ -933,6 +941,11 @@ struct Chat: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .font(Fonts.body)
+        #if os(iOS)
+        // Back to the chat, by a tap or a scroll: the open subagents list folds into its pill again.
+        .simultaneousGesture(TapGesture().onEnded { fold() }, isEnabled: subs)
+        .onScrollPhaseChange { _, phase in if phase == .interacting { fold() } }
+        #endif
         .background(Color.surface.ignoresSafeArea())
         #if os(iOS)
         // Above the open composer; beside it once that's folded (below). Each where it is laid out: outside a
@@ -990,7 +1003,6 @@ struct Chat: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
-        .sheet(isPresented: $subs) { if let id { SubsSheet(id: id) } }
         .alert("Rename", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -1067,6 +1079,10 @@ struct Chat: View {
             }
         }
     }
+
+    #if os(iOS)
+    private func fold() { if subs { withAnimation(.snappy) { subs = false } } }
+    #endif
 
     /// Only while subagents run.
     private var pill: some View {
@@ -1241,8 +1257,10 @@ struct Bubble: View, Equatable {
             .copyable(item.text)
         case .text:
             VStack(alignment: .leading, spacing: Space.s) {
-                if let files = item.files { attachments(files, .leading) }
+                if let files = item.files?.filter({ !$0.playable }), !files.isEmpty { attachments(files, .leading) }
                 if !item.text.isEmpty { Reveal(text: item.text, live: live) }
+                // Audio goes under the words that introduce it.
+                ForEach((item.files ?? []).filter(\.playable)) { AudioRow(file: $0) }
             }
             .copyable(item.text)
         case .tool:
@@ -1310,7 +1328,7 @@ struct Bubble: View, Equatable {
                 .scrollIndicators(.hidden)
                 .scrollClipDisabled()
             }
-            ForEach(others) { FileChip(file: $0) }
+            ForEach(others) { f in if f.playable { AudioRow(file: f) } else { FileChip(file: f) } }
         }
     }
 }
@@ -1832,28 +1850,23 @@ struct Markdown: View {
     private func table(_ rows: [[AttributedString]], _ i: Int) -> some View {
         let columns = rows.map(\.count).max() ?? 0
         return ScrollView(.horizontal) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(rows.indices, id: \.self) { r in
-                    if r > 0 {
-                        Rectangle().fill(Color.fill).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+            Cells(columns: columns) {
+                ForEach(0..<rows.count * columns, id: \.self) { n in
+                    let r = n / columns, c = n % columns
+                    Cap(width: Bit.compact ? 200 : 280) {
+                        Text(c < rows[r].count ? rows[r][c] : "")
+                            .textRenderer(Fade.Renderer(fade: fade, block: 100_000 + i * 1_000 + r * 50 + c))
+                            .fontWeight(r == 0 ? .semibold : nil)
+                            .foregroundStyle(r == 0 ? Color.ink : Color.muted)
+                            .selectable()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    GridRow {
-                        ForEach(0..<columns, id: \.self) { c in
-                            Cap(width: Bit.compact ? 200 : 280) {
-                                Text(c < rows[r].count ? rows[r][c] : "")
-                                    .textRenderer(Fade.Renderer(fade: fade, block: 100_000 + i * 1_000 + r * 50 + c))
-                                    .fontWeight(r == 0 ? .semibold : nil)
-                                    .foregroundStyle(r == 0 ? Color.ink : Color.muted)
-                                    .selectable()
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.horizontal, Space.m)
-                            .padding(.vertical, Space.s)
-                            // Every cell fills its row, so the header's tint is one band even when a cell is empty or shorter.
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .background(r == 0 ? Color.fill.opacity(0.6) : Color.clear)
-                        }
-                    }
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, Space.s)
+                    // Every cell fills its row, so the header's tint is one band even when a cell is empty or shorter.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(r == 0 ? Color.fill.opacity(0.6) : Color.clear)
+                    .overlay(alignment: .top) { if r > 0 { Rectangle().fill(Color.fill).frame(height: 1) } }
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: Radius.small + 3, style: .continuous).strokeBorder(Color.fill, lineWidth: 1))
@@ -1861,6 +1874,43 @@ struct Markdown: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        // On iPhone a wide table runs on to the edge of the screen instead of stopping short of it.
+        .scrollClipDisabled(Bit.compact)
+    }
+
+    /// A table's cells, row by row: each column as wide as its widest cell, each row as tall as its tallest at that width.
+    /// Grid sizes itself before its columns settle, so with wrapping cells it came out too short and cut off the last row.
+    private struct Cells: Layout {
+        let columns: Int
+
+        private func measure(_ subviews: Subviews) -> (widths: [CGFloat], heights: [CGFloat]) {
+            guard columns > 0 else { return ([], []) }
+            var widths = [CGFloat](repeating: 0, count: columns)
+            for i in subviews.indices { widths[i % columns] = max(widths[i % columns], ceil(subviews[i].sizeThatFits(.unspecified).width)) }
+            var heights = [CGFloat](repeating: 0, count: (subviews.count + columns - 1) / columns)
+            for i in subviews.indices {
+                heights[i / columns] = max(heights[i / columns], ceil(subviews[i].sizeThatFits(ProposedViewSize(width: widths[i % columns], height: nil)).height))
+            }
+            return (widths, heights)
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let m = measure(subviews)
+            return CGSize(width: m.widths.reduce(0, +), height: m.heights.reduce(0, +))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let m = measure(subviews)
+            var y = bounds.minY
+            for r in m.heights.indices {
+                var x = bounds.minX
+                for c in 0..<columns where r * columns + c < subviews.count {
+                    subviews[r * columns + c].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: m.widths[c], height: m.heights[r]))
+                    x += m.widths[c]
+                }
+                y += m.heights[r]
+            }
+        }
     }
 
     /// Lets text take up to `width` and wrap beyond it, even inside a sideways scroll that offers unlimited width.

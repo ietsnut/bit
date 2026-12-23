@@ -25,16 +25,20 @@ struct Item: Codable, Identifiable, Equatable {
     var rev: Int? = nil
 }
 
-/// An attachment or an image an agent showed. Going up to the Mac a file carries its bytes; in a chat an image
-/// carries only `ref`, the hash of its bytes, which a device fetches once and keeps.
+/// An attachment, or an image or audio an agent showed. Going up to the Mac a file carries its bytes; in a chat an image
+/// or audio carries only `ref`, the hash of its bytes, which a device fetches once and keeps.
 struct File: Codable, Equatable, Hashable, Identifiable {
     var id = UUID().uuidString
     var name: String
     var mime: String
     var data: Data?
     var ref: String? = nil
+    /// Audio's length in bytes, so a device knows whether to fetch it ahead of a tap.
+    var size: Int? = nil
     var image: Bool { mime.hasPrefix("image/") }
     var shown: Bool { image && (data != nil || ref != nil) }
+    var audio: Bool { mime.hasPrefix("audio/") }
+    var playable: Bool { audio && ref != nil }
 }
 
 /// A question an agent is waiting on: an MCP elicitation, Claude's AskUserQuestion, or a link to open.
@@ -308,11 +312,12 @@ enum Blobs {
         return r
     }
 
-    /// The same files with their image bytes kept here and replaced by a ref.
+    /// The same files with their image and audio bytes kept here and replaced by a ref.
     static func stash(_ files: [File]?) -> [File]? {
         files?.map { f in
-            guard f.image, let data = f.data else { return f }
+            guard f.image || f.audio, let data = f.data else { return f }
             var out = f
+            if f.audio { out.size = data.count }
             out.ref = save(data)
             out.data = nil
             return out

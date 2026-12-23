@@ -108,6 +108,16 @@ final class Host {
         snapshot()
     }
 
+    /// A large file in a chat (audio), in pieces small enough for the relay.
+    private func pieces(_ ref: String, _ data: Data) {
+        Task {
+            for at in stride(from: 0, to: data.count, by: Desk.piece) {
+                emit(.piece(id: "blob:" + ref, offset: at, total: data.count, data: data.subdata(in: at..<min(at + Desk.piece, data.count))))
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+    }
+
     func handle(_ m: Message) {
         switch m {
         case .hello:
@@ -125,7 +135,8 @@ final class Host {
             mark(id)
             Task { await open(id, epoch, rev) }
         case .fetch(let ref):
-            if let data = Blobs.load(ref) { emit(.blob(ref: ref, data: data)) }
+            guard let data = Blobs.load(ref) else { break }
+            if data.count <= 4 * Desk.piece { emit(.blob(ref: ref, data: data)) } else { pieces(ref, data) }
         case .browse(let path):
             emit(.listing(path: path, entries: Desk.list(path)))
         case .download(let id, let path):
@@ -497,6 +508,7 @@ final class Host {
                 sessions[id]?.loaded = false
                 sessions[id]?.items.append(Item(kind: .error, text: error.localizedDescription))
             }
+            for i in sessions[id]?.items.indices ?? 0..<0 { hear(id, i) }
             loading.remove(id)
             sessions[id]?.last = nil
             if sessions[id] != nil {
@@ -525,7 +537,7 @@ final class Host {
                 let url = dir.appending(path: f.name)
                 try? data.write(to: url)
                 blocks.append(["type": "resource_link", "uri": url.absoluteString, "name": f.name, "mimeType": f.mime])
-                shown.append(File(name: f.name, mime: f.mime))
+                shown.append(File(name: f.name, mime: f.mime, data: f.audio && data.count <= Heard.limit ? data : nil))
             }
         }
         return (blocks, shown)
@@ -635,6 +647,7 @@ final class Host {
             sessions[id]?.meta.failed = true
             sessions[id]?.meta.result = error.localizedDescription
         }
+        if let i = sessions[id]?.items.indices.last { hear(id, i) }
         sessions[id]?.meta.running = false
         sessions[id]?.meta.activity = nil
         sessions[id]?.meta.ended = Date()
@@ -930,7 +943,18 @@ final class Host {
         list()
     }
 
+    /// A finished reply that names audio files gets them, to play in the chat.
+    private func hear(_ id: String, _ i: Int) {
+        guard let s = sessions[id], s.items.indices.contains(i), s.items[i].kind == .text, s.items[i].files == nil else { return }
+        let found = Heard.files(s.items[i].text, s.meta.dir)
+        guard !found.isEmpty else { return }
+        sessions[id]!.items[i].files = found
+        changed(id, s.items[i].id)
+    }
+
     private func add(_ id: String, _ item: Item) {
+        // The reply before it is complete now.
+        if !loading.contains(id), let i = sessions[id]?.items.indices.last { hear(id, i) }
         sessions[id]?.items.append(item)
         sessions[id]?.last = nil
         changed(id, item.id)
@@ -1160,10 +1184,15 @@ final class Host {
         list()
     }
 
-    /// An image content block, shrunk for the screen.
+    /// An image content block, shrunk for the screen, or an audio one as it is.
     /// Codex sends most of its images as links instead: a data URL, or a path to a file it viewed or generated.
     private static func picture(_ c: [String: Any]?) -> File? {
         guard let c else { return nil }
+        let r = c["resource"] as? [String: Any]
+        if let mime = (c["mimeType"] ?? r?["mimeType"]) as? String, mime.hasPrefix("audio/"),
+           let sound = ((c["data"] ?? r?["blob"]) as? String).flatMap({ Data(base64Encoded: $0) }), sound.count <= Heard.limit {
+            return Blobs.stash([File(name: c["name"] as? String ?? "Audio", mime: mime, data: sound)])?.first
+        }
         var data: Data?
         switch c["type"] as? String {
         case "image":
@@ -1171,7 +1200,6 @@ final class Host {
         case "resource_link":
             if let uri = c["uri"] as? String, (c["mimeType"] as? String)?.hasPrefix("image/") ?? true { data = image(uri) }
         case "resource":
-            let r = c["resource"] as? [String: Any]
             if (r?["mimeType"] as? String)?.hasPrefix("image/") == true { data = (r?["blob"] as? String).flatMap { Data(base64Encoded: $0) } }
         default: break
         }
